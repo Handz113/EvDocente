@@ -5,6 +5,7 @@ import pool from '../config/db';
 import { enviarCorreoRecuperacion } from '../services/mailer';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { AuthRequest } from '../middlewares/auth';
+import { HASH_DUMMY, obtenerJwtSecret, validarContrasena } from '../config/seguridad';
 
 // El frontend maneja las áreas en minúsculas; la BD usa los nombres de la tabla Rol.
 const AREA_A_ROL: Record<string, string> = {
@@ -37,9 +38,9 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
-  const secret = process.env.JWT_SECRET;
+  const secret = obtenerJwtSecret();
   if (!secret) {
-    console.error('JWT_SECRET no está definido en las variables de entorno.');
+    console.error('JWT_SECRET no está definido o tiene menos de 32 caracteres.');
     res.status(500).json({ mensaje: 'Error interno del servidor.' });
     return;
   }
@@ -59,8 +60,10 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     );
 
     const user = rows[0];
-    // Mismo mensaje para usuario inexistente o contraseña incorrecta (no revelar cuál falló)
-    const valida = user ? await bcrypt.compare(String(contrasena), user.contrasena) : false;
+    // Mismo mensaje para usuario inexistente o contraseña incorrecta (no revelar cuál falló).
+    // SEG-14: si la cuenta no existe se compara contra un hash de relleno para que el
+    // tiempo de respuesta sea el mismo y no se pueda saber qué cuentas existen.
+    const valida = await bcrypt.compare(String(contrasena), user ? user.contrasena : HASH_DUMMY);
     if (!user || !valida) {
       await registrarAuditoria({
         idUsuario: user?.id_usuario ?? null,
@@ -154,10 +157,10 @@ export const login = async (req: Request, res: Response): Promise<void> => {
 /**
  * POST /api/auth/recuperar-password
  * Body: { correo }
- * Extrae el correo, valida su existencia en la tabla Usuario de PostgreSQL.
- * Si no existe, devuelve HTTP 404.
- * Si existe, genera un JWT temporal con expiración de 15 minutos ({ expiresIn: '15m' }),
- * llama a enviarCorreoRecuperacion(correo, token) y devuelve HTTP 200.
+ * Responde SIEMPRE HTTP 200 con el mismo mensaje, exista o no el correo (SEG-14).
+ * Si existe, genera un JWT temporal de 15 minutos y despacha el correo en segundo
+ * plano: un fallo del servidor SMTP se registra en el log y en la bitácora, pero no
+ * se devuelve al cliente (un 500 solo para correos existentes revelaría la cuenta).
  */
 export const solicitarRecuperacion = async (req: Request, res: Response): Promise<void> => {
   const { correo } = req.body ?? {};
@@ -169,9 +172,9 @@ export const solicitarRecuperacion = async (req: Request, res: Response): Promis
 
   const correoLimpio = correo.trim().toLowerCase();
 
-  const secret = process.env.JWT_SECRET;
+  const secret = obtenerJwtSecret();
   if (!secret) {
-    console.error('JWT_SECRET no está definido en las variables de entorno.');
+    console.error('JWT_SECRET no está definido o tiene menos de 32 caracteres.');
     res.status(500).json({ mensaje: 'Error interno del servidor.' });
     return;
   }
@@ -225,24 +228,40 @@ export const solicitarRecuperacion = async (req: Request, res: Response): Promis
       { expiresIn: '15m', algorithm: 'HS256' }
     );
 
-    await enviarCorreoRecuperacion(correoLimpio, token);
-
-    await registrarAuditoria({
-      idUsuario: user.id_usuario,
-      accion: 'SOLICITUD_RESET_PASSWORD',
-      entidad: 'Sesion',
-      idEntidad: user.id_usuario,
-      detalle: 'Solicitud de recuperación de contraseña procesada y enlace enviado por correo.',
-      req,
-    });
+    // Se despacha sin await: la respuesta no espera al SMTP (mismo tiempo exista o no la cuenta)
+    // y un fallo de envío no se convierte en HTTP 500 para el cliente.
+    const idUsuario = user.id_usuario;
+    void enviarCorreoRecuperacion(correoLimpio, token)
+      .then(() =>
+        registrarAuditoria({
+          idUsuario,
+          accion: 'SOLICITUD_RESET_PASSWORD',
+          entidad: 'Sesion',
+          idEntidad: idUsuario,
+          detalle: 'Solicitud de recuperación de contraseña procesada y enlace enviado por correo.',
+          req,
+        })
+      )
+      .catch(async (errCorreo) => {
+        console.error('No se pudo enviar el correo de recuperación:', errCorreo);
+        await registrarAuditoria({
+          idUsuario,
+          accion: 'SOLICITUD_RESET_PASSWORD',
+          entidad: 'Sesion',
+          idEntidad: idUsuario,
+          detalle: 'Solicitud de recuperación de contraseña: falló el envío del correo.',
+          req,
+        }).catch(() => {});
+      });
 
     res.status(200).json({
       mensaje: 'Si el correo está registrado, recibirás un enlace de recuperación.',
     });
   } catch (error) {
+    // Incluso ante un error interno se responde igual, para no filtrar si la cuenta existe.
     console.error('Error en solicitarRecuperacion:', error);
-    res.status(500).json({
-      mensaje: 'Error interno del servidor al procesar la recuperación de contraseña.',
+    res.status(200).json({
+      mensaje: 'Si el correo está registrado, recibirás un enlace de recuperación.',
     });
   }
 };
@@ -252,7 +271,12 @@ export const solicitarRecuperacion = async (req: Request, res: Response): Promis
  * Body: { token, nuevaContrasena }
  * Valida el token JWT de recuperación (de un solo uso y alcance aislado), cifra la nueva contraseña con bcrypt
  * y actualiza el registro del usuario en la base de datos PostgreSQL.
+ * SEG-14: cualquier problema con el token (mal formado, de otro usuario, usuario
+ * inexistente, expirado o ya usado) responde el mismo HTTP 401 con el mismo mensaje.
  */
+const MENSAJE_TOKEN_INVALIDO =
+  'El enlace de recuperación es inválido o expiró. Por favor solicita uno nuevo.';
+
 export const restablecerPassword = async (req: Request, res: Response): Promise<void> => {
   const { token, nuevaContrasena } = req.body ?? {};
 
@@ -261,26 +285,27 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     return;
   }
 
-  if (!nuevaContrasena || typeof nuevaContrasena !== 'string' || nuevaContrasena.trim().length < 6) {
-    res.status(400).json({
-      mensaje: 'La nueva contraseña debe tener al menos 6 caracteres.',
-    });
+  const errorContrasena = validarContrasena(nuevaContrasena);
+  if (errorContrasena) {
+    res.status(400).json({ mensaje: errorContrasena });
     return;
   }
 
-  const secret = process.env.JWT_SECRET;
+  const secret = obtenerJwtSecret();
   if (!secret) {
-    console.error('JWT_SECRET no está definido en las variables de entorno.');
+    console.error('JWT_SECRET no está definido o tiene menos de 32 caracteres.');
     res.status(500).json({ mensaje: 'Error interno del servidor.' });
     return;
   }
 
   try {
     const preDecoded = jwt.decode(token) as { id_usuario?: number; accion?: string } | null;
-    if (!preDecoded || !preDecoded.id_usuario || preDecoded.accion !== 'recuperar-password') {
-      res.status(401).json({
-        mensaje: 'El enlace de recuperación es inválido o está corrupto.',
-      });
+    if (
+      !preDecoded ||
+      !Number.isInteger(preDecoded.id_usuario) ||
+      preDecoded.accion !== 'recuperar-password'
+    ) {
+      res.status(401).json({ mensaje: MENSAJE_TOKEN_INVALIDO });
       return;
     }
 
@@ -291,7 +316,7 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     const user = userResult.rows[0];
 
     if (!user) {
-      res.status(404).json({ mensaje: 'Usuario no encontrado.' });
+      res.status(401).json({ mensaje: MENSAJE_TOKEN_INVALIDO });
       return;
     }
 
@@ -299,21 +324,18 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     let decoded: any;
     try {
       decoded = jwt.verify(token, resetSecret, { algorithms: ['HS256'] });
-    } catch (jwtErr: any) {
-      if (jwtErr?.name === 'TokenExpiredError') {
-        res.status(401).json({
-          mensaje: 'El enlace de recuperación ha expirado. Por favor solicita uno nuevo.',
-        });
-        return;
-      }
-      res.status(401).json({
-        mensaje: 'El enlace de recuperación es inválido, está corrupto o ya fue utilizado.',
-      });
+    } catch {
+      // Expirado, firma inválida o ya usado (cambió el hash): misma respuesta para todos.
+      res.status(401).json({ mensaje: MENSAJE_TOKEN_INVALIDO });
       return;
     }
 
-    if (!decoded || !decoded.id_usuario || decoded.accion !== 'recuperar-password') {
-      res.status(400).json({ mensaje: 'Token de recuperación no válido para este usuario.' });
+    if (
+      !decoded ||
+      decoded.id_usuario !== user.id_usuario ||
+      decoded.accion !== 'recuperar-password'
+    ) {
+      res.status(401).json({ mensaje: MENSAJE_TOKEN_INVALIDO });
       return;
     }
 
@@ -326,7 +348,7 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     );
 
     if (result.rowCount === 0) {
-      res.status(404).json({ mensaje: 'Usuario no encontrado.' });
+      res.status(401).json({ mensaje: MENSAJE_TOKEN_INVALIDO });
       return;
     }
 

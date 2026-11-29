@@ -1,9 +1,44 @@
 import { Response } from 'express';
+import type { PoolClient } from 'pg';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import pool from '../config/db';
 import { AuthRequest } from '../middlewares/auth';
 import { registrarAuditoria } from '../services/auditoriaService';
+import { validarContrasena } from '../config/seguridad';
+
+/** Cuenta del administrador principal: solo ella misma puede editar sus datos (SEG-17). */
+const CUENTA_ADMIN_PRINCIPAL = 'ADMIN001';
+
+/** Código de PostgreSQL para violación de índice/llave única. */
+const PG_UNIQUE_VIOLATION = '23505';
+
+/**
+ * Candado de transacción para cambios del ciclo activo. Serializa a dos administradores
+ * que cambian el ciclo a la vez: el segundo espera a que el primero haga COMMIT, en vez
+ * de chocar (deadlock) y responder 500. Se libera solo al terminar la transacción.
+ */
+const bloquearCambioCicloActivo = (client: PoolClient) =>
+  client.query("SELECT pg_advisory_xact_lock(hashtext('evdocente:ciclo_activo'));");
+
+/**
+ * Ejecuta fn dentro de una transacción (BEGIN/COMMIT, ROLLBACK si falla) usando
+ * un cliente dedicado del pool (SEG-10 / SEG-11).
+ */
+async function enTransaccion<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const resultado = await fn(client);
+    await client.query('COMMIT');
+    return resultado;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 const NOMBRE_ROL_POR_ID: Record<number, string> = {
   1: 'Administrador',
@@ -97,6 +132,12 @@ export const crearUsuario = async (req: AuthRequest, res: Response): Promise<voi
     res.status(400).json({
       mensaje: 'Los campos numero_cuenta, correo_institucional y contrasena son obligatorios.',
     });
+    return;
+  }
+
+  const errorContrasena = validarContrasena(contrasena);
+  if (errorContrasena) {
+    res.status(400).json({ mensaje: errorContrasena });
     return;
   }
 
@@ -237,9 +278,12 @@ export const editarUsuario = async (req: AuthRequest, res: Response): Promise<vo
     res.status(400).json({ mensaje: 'El correo institucional no tiene un formato válido.' });
     return;
   }
-  if (traeContrasena && String(body.contrasena).length < 6) {
-    res.status(400).json({ mensaje: 'La contraseña debe tener al menos 6 caracteres.' });
-    return;
+  if (traeContrasena) {
+    const errorContrasena = validarContrasena(body.contrasena);
+    if (errorContrasena) {
+      res.status(400).json({ mensaje: errorContrasena });
+      return;
+    }
   }
 
   try {
@@ -251,15 +295,21 @@ export const editarUsuario = async (req: AuthRequest, res: Response): Promise<vo
       res.status(404).json({ mensaje: 'Usuario no encontrado.' });
       return;
     }
-    if (
-      checkUser.rows[0].numero_cuenta === 'ADMIN001' &&
-      traeCuenta &&
-      numeroCuenta !== 'ADMIN001'
-    ) {
-      res.status(403).json({
-        mensaje: 'No se puede cambiar el número de cuenta del administrador principal del sistema.',
-      });
-      return;
+    if (checkUser.rows[0].numero_cuenta === CUENTA_ADMIN_PRINCIPAL) {
+      // SEG-17: ningún otro administrador puede cambiar correo ni contraseña de ADMIN001
+      // (sería una toma de control de la cuenta principal). Solo ella misma puede hacerlo.
+      if (Number(req.user?.id_usuario) !== id) {
+        res.status(403).json({
+          mensaje: 'Solo el administrador principal puede modificar los datos de su propia cuenta.',
+        });
+        return;
+      }
+      if (traeCuenta && numeroCuenta !== CUENTA_ADMIN_PRINCIPAL) {
+        res.status(403).json({
+          mensaje: 'No se puede cambiar el número de cuenta del administrador principal del sistema.',
+        });
+        return;
+      }
     }
 
     const hashContrasena = traeContrasena
@@ -378,6 +428,14 @@ export const crearDocente = async (req: AuthRequest, res: Response): Promise<voi
       mensaje: 'El nombre del docente y el departamento son obligatorios.',
     });
     return;
+  }
+
+  if (contrasena) {
+    const errorContrasena = validarContrasena(contrasena);
+    if (errorContrasena) {
+      res.status(400).json({ mensaje: errorContrasena });
+      return;
+    }
   }
 
   const client = await pool.connect();
@@ -632,14 +690,37 @@ export const crearMateria = async (req: AuthRequest, res: Response): Promise<voi
   }
 
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO Materia (clave, nombre, creditos)
-       VALUES ($1, $2, $3)
-       RETURNING id_materia, clave, nombre, creditos;`,
-      [String(clave).trim().toUpperCase(), String(nombre).trim(), creditosNum]
-    );
+    // SEG-11: Materia y CRN se crean en una sola transacción; si falla el CRN
+    // (p. ej. número duplicado) no queda una materia huérfana a medias.
+    const resultado = await enTransaccion(async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO Materia (clave, nombre, creditos)
+         VALUES ($1, $2, $3)
+         RETURNING id_materia, clave, nombre, creditos;`,
+        [String(clave).trim().toUpperCase(), String(nombre).trim(), creditosNum]
+      );
+      const materia = rows[0];
 
-    const materiaCreada = rows[0];
+      if (!(crn && id_docente)) return { materia, crnCreado: null as any, cicloId: null as number | null };
+
+      let cicloId = id_ciclo ? Number(id_ciclo) : null;
+      if (!cicloId) {
+        const cicloActivo = await client.query(
+          'SELECT id_ciclo FROM CicloEscolar WHERE activo = TRUE ORDER BY id_ciclo DESC LIMIT 1;'
+        );
+        cicloId = cicloActivo.rows[0]?.id_ciclo ?? 1;
+      }
+
+      const crnInsert = await client.query(
+        `INSERT INTO CRN (id_docente, id_materia, id_ciclo, crn)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id_crn, crn, id_docente, id_ciclo;`,
+        [Number(id_docente), materia.id_materia, cicloId, Number(crn)]
+      );
+      return { materia, crnCreado: crnInsert.rows[0], cicloId };
+    });
+
+    const { materia: materiaCreada, crnCreado, cicloId } = resultado;
 
     await registrarAuditoria({
       accion: 'CREAR',
@@ -649,35 +730,19 @@ export const crearMateria = async (req: AuthRequest, res: Response): Promise<voi
       req,
     });
 
-    // Si además se proporcionan datos de CRN y docente, se crea la asignación en CRN
-    if (crn && id_docente) {
-      let cicloId = id_ciclo ? Number(id_ciclo) : null;
-      if (!cicloId) {
-        const cicloActivo = await pool.query(
-          'SELECT id_ciclo FROM CicloEscolar WHERE activo = TRUE ORDER BY id_ciclo DESC LIMIT 1;'
-        );
-        cicloId = cicloActivo.rows[0]?.id_ciclo ?? 1;
-      }
-
-      const crnInsert = await pool.query(
-        `INSERT INTO CRN (id_docente, id_materia, id_ciclo, crn)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id_crn, crn, id_docente, id_ciclo;`,
-        [Number(id_docente), materiaCreada.id_materia, cicloId, Number(crn)]
-      );
-
+    if (crnCreado) {
       await registrarAuditoria({
         accion: 'CREAR',
         entidad: 'CRN',
-        idEntidad: crnInsert.rows[0].id_crn,
-        detalle: `CRN ${crnInsert.rows[0].crn} creado para materia ${materiaCreada.clave} - ${materiaCreada.nombre} (docente ID ${id_docente}, ciclo ID ${cicloId}).`,
+        idEntidad: crnCreado.id_crn,
+        detalle: `CRN ${crnCreado.crn} creado para materia ${materiaCreada.clave} - ${materiaCreada.nombre} (docente ID ${id_docente}, ciclo ID ${cicloId}).`,
         req,
       });
 
       res.status(201).json({
         ...materiaCreada,
         nombre_materia: materiaCreada.nombre,
-        ...crnInsert.rows[0],
+        ...crnCreado,
       });
       return;
     }
@@ -687,10 +752,14 @@ export const crearMateria = async (req: AuthRequest, res: Response): Promise<voi
       nombre_materia: materiaCreada.nombre,
     });
   } catch (error: any) {
-    if (error?.code === '23505') {
+    if (error?.code === PG_UNIQUE_VIOLATION) {
       res.status(409).json({
         mensaje: 'Ya existe una materia con esa clave o CRN.',
       });
+      return;
+    }
+    if (error?.code === '23503') {
+      res.status(400).json({ mensaje: 'El docente o el ciclo indicado no existe.' });
       return;
     }
     console.error('Error al crear materia:', error);
@@ -724,16 +793,20 @@ export const eliminarMateriaCRN = async (req: AuthRequest, res: Response): Promi
 
     if (crnCheck.rowCount && crnCheck.rowCount > 0) {
       const { id_crn, crn, id_materia, clave, nombre } = crnCheck.rows[0];
-      await pool.query('DELETE FROM CRN WHERE id_crn = $1;', [id_crn]);
 
-      // Si la materia ya no tiene ningún otro CRN asociado, intentar eliminar también la Materia
-      const otrosCrn = await pool.query('SELECT 1 FROM CRN WHERE id_materia = $1 LIMIT 1;', [
-        id_materia,
-      ]);
-      const eliminoMateria = otrosCrn.rowCount === 0;
-      if (eliminoMateria) {
-        await pool.query('DELETE FROM Materia WHERE id_materia = $1;', [id_materia]);
-      }
+      // SEG-11: borrar el CRN y, si queda sin CRNs, su Materia, de forma atómica.
+      const eliminoMateria = await enTransaccion(async (client) => {
+        await client.query('DELETE FROM CRN WHERE id_crn = $1;', [id_crn]);
+        // Si la materia ya no tiene ningún otro CRN asociado, eliminar también la Materia
+        const otrosCrn = await client.query('SELECT 1 FROM CRN WHERE id_materia = $1 LIMIT 1;', [
+          id_materia,
+        ]);
+        if (otrosCrn.rowCount === 0) {
+          await client.query('DELETE FROM Materia WHERE id_materia = $1;', [id_materia]);
+          return true;
+        }
+        return false;
+      });
 
       const etiquetaMat = clave && nombre ? `${clave} - ${nombre}` : `materia #${id_materia}`;
       await registrarAuditoria({
@@ -939,6 +1012,14 @@ export const eliminarPregunta = async (req: AuthRequest, res: Response): Promise
 // 5. CATÁLOGO DE PERIODOS / CICLOS ESCOLARES (CicloEscolar)
 // ============================================================================
 
+/** Valida una fecha en formato AAAA-MM-DD y que exista en el calendario. */
+const esFechaValida = (valor: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valor)) return false;
+  const [a, m, d] = valor.split('-').map(Number);
+  const fecha = new Date(Date.UTC(a, m - 1, d));
+  return fecha.getUTCFullYear() === a && fecha.getUTCMonth() === m - 1 && fecha.getUTCDate() === d;
+};
+
 /**
  * POST /api/admin/ciclos
  * INSERT INTO CicloEscolar (nombre, fecha_inicio_eval, fecha_cierre_eval, activo)
@@ -956,18 +1037,32 @@ export const crearCiclo = async (req: AuthRequest, res: Response): Promise<void>
     });
     return;
   }
+  if (!esFechaValida(String(fechaInicio)) || !esFechaValida(String(fechaCierre))) {
+    res.status(400).json({ mensaje: 'Las fechas deben tener el formato AAAA-MM-DD.' });
+    return;
+  }
+  if (String(fechaCierre) < String(fechaInicio)) {
+    res.status(400).json({ mensaje: 'La fecha de cierre no puede ser anterior a la fecha de apertura.' });
+    return;
+  }
 
   try {
-    if (esActivo) {
-      await pool.query('UPDATE CicloEscolar SET activo = FALSE;');
-    }
-
-    const { rows } = await pool.query(
-      `INSERT INTO CicloEscolar (nombre, fecha_inicio_eval, fecha_cierre_eval, activo)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id_ciclo, nombre, fecha_inicio_eval, fecha_cierre_eval, activo;`,
-      [String(nombre).trim(), fechaInicio, fechaCierre, esActivo]
-    );
+    // SEG-10: desactivar el ciclo anterior y crear el nuevo es una sola operación.
+    // Si el INSERT falla, el ROLLBACK deja activo el ciclo que ya estaba (antes quedaba
+    // el sistema sin ningún ciclo activo).
+    const rows = await enTransaccion(async (client) => {
+      if (esActivo) {
+        await bloquearCambioCicloActivo(client);
+        await client.query('UPDATE CicloEscolar SET activo = FALSE WHERE activo = TRUE;');
+      }
+      const insert = await client.query(
+        `INSERT INTO CicloEscolar (nombre, fecha_inicio_eval, fecha_cierre_eval, activo)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id_ciclo, nombre, fecha_inicio_eval, fecha_cierre_eval, activo;`,
+        [String(nombre).trim(), fechaInicio, fechaCierre, esActivo]
+      );
+      return insert.rows;
+    });
 
     await registrarAuditoria({
       accion: 'CREAR',
@@ -978,11 +1073,18 @@ export const crearCiclo = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     res.status(201).json(rows[0]);
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === PG_UNIQUE_VIOLATION) {
+      // El índice único parcial uq_ciclo_unico_activo detectó otro ciclo activo (petición concurrente).
+      res.status(409).json({ mensaje: 'Ya hay otro ciclo activo. Intenta de nuevo.' });
+      return;
+    }
     console.error('Error al crear ciclo escolar:', error);
     res.status(500).json({ mensaje: 'Error interno del servidor al crear el ciclo escolar.' });
   }
 };
+
+class CicloNoEncontrado extends Error {}
 
 /**
  * PATCH /api/admin/ciclos/:id/activo
@@ -999,22 +1101,26 @@ export const toggleCicloActivo = async (req: AuthRequest, res: Response): Promis
   }
 
   try {
-    if (activo) {
-      await pool.query('UPDATE CicloEscolar SET activo = FALSE;');
-    }
-
-    const { rows, rowCount } = await pool.query(
-      `UPDATE CicloEscolar
-       SET activo = $1
-       WHERE id_ciclo = $2
-       RETURNING id_ciclo, nombre, fecha_inicio_eval, fecha_cierre_eval, activo;`,
-      [activo, id]
-    );
-
-    if (rowCount === 0) {
-      res.status(404).json({ mensaje: 'Ciclo escolar no encontrado.' });
-      return;
-    }
+    // SEG-10: desactivar los demás y activar este en una transacción. Si el ciclo no
+    // existe se hace ROLLBACK, así un id inválido ya no deja el sistema sin ciclo activo.
+    const rows = await enTransaccion(async (client) => {
+      if (activo) {
+        await bloquearCambioCicloActivo(client);
+        await client.query(
+          'UPDATE CicloEscolar SET activo = FALSE WHERE activo = TRUE AND id_ciclo <> $1;',
+          [id]
+        );
+      }
+      const upd = await client.query(
+        `UPDATE CicloEscolar
+         SET activo = $1
+         WHERE id_ciclo = $2
+         RETURNING id_ciclo, nombre, fecha_inicio_eval, fecha_cierre_eval, activo;`,
+        [activo, id]
+      );
+      if (upd.rowCount === 0) throw new CicloNoEncontrado();
+      return upd.rows;
+    });
 
     await registrarAuditoria({
       accion: activo ? 'ACTIVAR' : 'DESACTIVAR',
@@ -1025,19 +1131,20 @@ export const toggleCicloActivo = async (req: AuthRequest, res: Response): Promis
     });
 
     res.status(200).json(rows[0]);
-  } catch (error) {
+  } catch (error: any) {
+    if (error instanceof CicloNoEncontrado) {
+      res.status(404).json({ mensaje: 'Ciclo escolar no encontrado.' });
+      return;
+    }
+    if (error?.code === PG_UNIQUE_VIOLATION) {
+      res.status(409).json({ mensaje: 'Ya hay otro ciclo activo. Intenta de nuevo.' });
+      return;
+    }
     console.error('Error al actualizar el estado del ciclo escolar:', error);
     res.status(500).json({ mensaje: 'Error interno del servidor al actualizar el ciclo escolar.' });
   }
 };
 
-/** Valida una fecha en formato AAAA-MM-DD y que exista en el calendario. */
-const esFechaValida = (valor: string): boolean => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(valor)) return false;
-  const [a, m, d] = valor.split('-').map(Number);
-  const fecha = new Date(Date.UTC(a, m - 1, d));
-  return fecha.getUTCFullYear() === a && fecha.getUTCMonth() === m - 1 && fecha.getUTCDate() === d;
-};
 
 /**
  * PATCH /api/admin/ciclos/:id y /api/admin/periodos/:id

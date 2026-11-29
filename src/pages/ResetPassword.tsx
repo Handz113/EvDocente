@@ -1,13 +1,29 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { Link, useLocation } from "../router"
 import BotonTema from "../components/BotonTema"
 
+const LONGITUD_MINIMA_CONTRASENA = 8
+
 export default function ResetPassword() {
   const location = useLocation()
-  const searchParams = new URLSearchParams(
-    location.search || window.location.search,
+  // SEG-16: el token se lee UNA sola vez al montar y se guarda en el estado; después se
+  // borra de la barra de direcciones para que no quede en el historial del navegador,
+  // en marcadores, capturas de pantalla ni en la cabecera Referer de otras peticiones.
+  const [token] = useState<string | null>(() =>
+    new URLSearchParams(location.search || window.location.search).get("token"),
   )
-  const token = searchParams.get("token")
+
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (url.searchParams.has("token")) {
+      url.searchParams.delete("token")
+      window.history.replaceState(
+        window.history.state,
+        "",
+        url.pathname + url.search + url.hash,
+      )
+    }
+  }, [])
 
   const [nuevaContrasena, setNuevaContrasena] = useState("")
   const [confirmarContrasena, setConfirmarContrasena] = useState("")
@@ -27,8 +43,10 @@ export default function ResetPassword() {
       return
     }
 
-    if (nuevaContrasena.trim().length < 6) {
-      setError("La nueva contraseña debe contener al menos 6 caracteres.")
+    if (nuevaContrasena.trim().length < LONGITUD_MINIMA_CONTRASENA) {
+      setError(
+        `La nueva contraseña debe contener al menos ${LONGITUD_MINIMA_CONTRASENA} caracteres.`,
+      )
       return
     }
 
@@ -55,7 +73,7 @@ export default function ResetPassword() {
       const data = await res.json().catch(() => ({}))
 
       if (!res.ok) {
-        if (res.status === 401 || res.status === 400) {
+        if (res.status === 401) {
           setTokenExpirado(true)
           throw new Error(
             data.mensaje ||
@@ -183,7 +201,7 @@ export default function ResetPassword() {
                 type="password"
                 value={nuevaContrasena}
                 onChange={(e) => setNuevaContrasena(e.target.value)}
-                placeholder="Mínimo 6 caracteres"
+                placeholder="Mínimo 8 caracteres"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm focus:border-[#2557d6] dark:focus:border-blue-500 focus:ring-2 focus:ring-[#2557d6]/20 dark:focus:ring-blue-500/25 transition-all"
                 autoFocus
                 required
