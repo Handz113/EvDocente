@@ -1,4 +1,5 @@
 import express from 'express';
+import helmet from 'helmet';
 import path from 'node:path';
 import fs from 'node:fs';
 import 'dotenv/config';
@@ -12,6 +13,12 @@ import participacionRoutes from './routes/participacionRoutes';
 import instalacionRoutes from './routes/instalacionRoutes';
 import adminRoutes from './routes/adminRoutes';
 import reporteRoutes from './routes/reporteRoutes';
+import {
+  limiteLogin,
+  limiteRecuperarPassword,
+  limiteResetPassword,
+  limiteReportes,
+} from './middlewares/rateLimit';
 
 if (!process.env.JWT_SECRET) {
   console.error('Error crítico de seguridad: JWT_SECRET no está definido en las variables de entorno.');
@@ -20,6 +27,42 @@ if (!process.env.JWT_SECRET) {
 
 const app = express();
 app.disable('x-powered-by');
+
+// Confianza en el proxy inverso (Render, etc.) para que req.ip sea la IP real del cliente
+// y los límites de peticiones se apliquen por usuario y no por proxy.
+//  - TRUST_PROXY=<número de proxies>  (ej. 1 en Render). Nunca usar 'true'.
+//  - Por defecto: 1 en producción y desactivado en local.
+const trustProxyEnv = process.env.TRUST_PROXY;
+const trustProxy: number | false =
+  trustProxyEnv !== undefined && trustProxyEnv !== ''
+    ? Number.isInteger(Number(trustProxyEnv)) && Number(trustProxyEnv) >= 0
+      ? Number(trustProxyEnv)
+      : false
+    : process.env.NODE_ENV === 'production'
+      ? 1
+      : false;
+app.set('trust proxy', trustProxy);
+
+// Cabeceras de seguridad HTTP (CSP, HSTS, nosniff, frameguard, etc.)
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        // El index.html trae un script en línea para el tema oscuro y Tailwind usa estilos en línea.
+        scriptSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:'],
+        fontSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        // Solo en producción (HTTPS); en local http://localhost se rompería al forzar https.
+        upgradeInsecureRequests: process.env.NODE_ENV === 'production' ? [] : null,
+      },
+    },
+  })
+);
 
 // Middleware para poder recibir JSON en el body de las peticiones (acotado a 16kb)
 app.use(express.json({ limit: '16kb' }));
@@ -40,6 +83,12 @@ app.get('/api/salud', async (_req, res) => {
     res.status(503).json({ servidor: 'ok', baseDeDatos: 'sin conexión' });
   }
 });
+
+// Límites de peticiones diferenciados por ruta (deben ir antes de montar las rutas)
+app.use('/api/auth/login', limiteLogin);
+app.use('/api/auth/recuperar-password', limiteRecuperarPassword);
+app.use('/api/auth/reset-password', limiteResetPassword);
+app.use('/api/reportes', limiteReportes);
 
 // Rutas de autenticación (login, recuperación de contraseñas)
 app.use('/api/auth', authRoutes);

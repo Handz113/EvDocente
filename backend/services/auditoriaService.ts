@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { Request } from 'express';
 import pool from '../config/db';
 import { AuthRequest } from '../middlewares/auth';
@@ -39,29 +40,21 @@ export interface RegistroAuditoriaParams {
 }
 
 /**
- * Extrae de forma segura la dirección IP de origen respetando x-forwarded-for
- * (proxies/Render) o req.ip, normalizando el prefijo ::ffff: y acotando a 64 caracteres.
+ * Devuelve la IP de origen de la petición validada con net.isIP() (SEG-13), o null si no es válida.
+ *
+ * Usa req.ip, que Express calcula respetando app.set('trust proxy', ...): solo se confía en
+ * X-Forwarded-For cuando viene de un proxy declarado. Ya no se lee esa cabecera a mano porque
+ * cualquier cliente podía falsificarla y registrar una IP arbitraria (o texto) en la bitácora.
+ * Se normaliza el prefijo ::ffff: de IPv4 mapeada.
  */
 export function extraerIpOrigen(req?: Request | AuthRequest): string | null {
   if (!req) return null;
 
-  const forwarded = req.headers?.['x-forwarded-for'];
-  let ipRaw: string | undefined;
+  const candidata = req.ip || req.socket?.remoteAddress;
+  if (!candidata) return null;
 
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    ipRaw = forwarded.split(',')[0]?.trim();
-  } else if (Array.isArray(forwarded) && forwarded.length > 0) {
-    ipRaw = forwarded[0]?.split(',')[0]?.trim();
-  }
-
-  if (!ipRaw) {
-    ipRaw = req.ip || req.socket?.remoteAddress || undefined;
-  }
-
-  if (!ipRaw) return null;
-
-  const limpia = ipRaw.replace(/^::ffff:/i, '').trim();
-  return limpia ? limpia.slice(0, 64) : null;
+  const limpia = candidata.replace(/^::ffff:/i, '').trim();
+  return net.isIP(limpia) !== 0 ? limpia : null;
 }
 
 function normalizarIdUsuario(valor: unknown): number | null {

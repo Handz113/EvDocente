@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
 import pool from '../config/db';
 import { AuthRequest } from '../middlewares/auth';
 import { registrarAuditoria } from '../services/auditoriaService';
@@ -172,7 +173,8 @@ export const toggleUsuarioActivo = async (req: AuthRequest, res: Response): Prom
 
     const { rows, rowCount } = await pool.query(
       `UPDATE Usuario
-       SET activo = $1
+       SET activo = $1,
+           token_version = token_version + CASE WHEN $1::boolean THEN 0 ELSE 1 END
        WHERE id_usuario = $2
        RETURNING id_usuario, numero_cuenta, correo_institucional, id_rol, activo;`,
       [activo, id]
@@ -268,10 +270,11 @@ export const editarUsuario = async (req: AuthRequest, res: Response): Promise<vo
       `UPDATE Usuario
        SET numero_cuenta = COALESCE($1, numero_cuenta),
            correo_institucional = COALESCE($2, correo_institucional),
-           contrasena = COALESCE($3, contrasena)
+           contrasena = COALESCE($3, contrasena),
+           token_version = token_version + $5::int
        WHERE id_usuario = $4
        RETURNING id_usuario, numero_cuenta, correo_institucional, id_rol, activo;`,
-      [numeroCuenta, correo, hashContrasena, id]
+      [numeroCuenta, correo, hashContrasena, id, traeContrasena ? 1 : 0]
     );
 
     if (rowCount === 0) {
@@ -381,6 +384,7 @@ export const crearDocente = async (req: AuthRequest, res: Response): Promise<voi
   try {
     await client.query('BEGIN');
 
+    let contrasenaTemporal: string | null = null;
     let usuarioId: number | null = id_usuario ? Number(id_usuario) : null;
     const correoFinal = String(correo_institucional || correo || '').trim().toLowerCase();
     const cuentaFinal = String(numero_cuenta || '').trim();
@@ -417,7 +421,10 @@ export const crearDocente = async (req: AuthRequest, res: Response): Promise<voi
       const cuentaGenerada = cuentaFinal || `DOC${String(proxNum).padStart(3, '0')}`;
       const correoGenerado =
         correoFinal || `${cuentaGenerada.toLowerCase()}@escuela.edu`;
-      const passwordPlana = contrasena ? String(contrasena) : 'demo123';
+      // SEG-06: sin contraseña por defecto. Si no se envía una, se genera una temporal aleatoria
+      // que se devuelve una sola vez en la respuesta para que el administrador la entregue.
+      contrasenaTemporal = contrasena ? null : crypto.randomBytes(12).toString('base64url');
+      const passwordPlana = contrasena ? String(contrasena) : (contrasenaTemporal as string);
       const salt = await bcrypt.genSalt(10);
       const hashContrasena = await bcrypt.hash(passwordPlana, salt);
 
@@ -468,6 +475,8 @@ export const crearDocente = async (req: AuthRequest, res: Response): Promise<voi
       numero_cuenta: u.numero_cuenta,
       correo_institucional: u.correo_institucional,
       activo: u.activo ?? true,
+      // Solo presente si el sistema generó la contraseña; no se guarda en bitácora ni en logs.
+      ...(contrasenaTemporal ? { contrasena_temporal: contrasenaTemporal } : {}),
     });
   } catch (error: any) {
     await client.query('ROLLBACK');
@@ -534,7 +543,7 @@ export const eliminarDocente = async (req: AuthRequest, res: Response): Promise<
     } catch (deleteErr: any) {
       if (deleteErr?.code === '23503') {
         await pool.query(
-          'UPDATE Usuario SET activo = FALSE WHERE id_usuario = (SELECT id_usuario FROM Docente WHERE id_docente = $1);',
+          'UPDATE Usuario SET activo = FALSE, token_version = token_version + 1 WHERE id_usuario = (SELECT id_usuario FROM Docente WHERE id_docente = $1);',
           [id]
         );
         await registrarAuditoria({

@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import pool from '../config/db';
 import { enviarCorreoRecuperacion } from '../services/mailer';
 import { registrarAuditoria } from '../services/auditoriaService';
+import { AuthRequest } from '../middlewares/auth';
 
 // El frontend maneja las áreas en minúsculas; la BD usa los nombres de la tabla Rol.
 const AREA_A_ROL: Record<string, string> = {
@@ -19,7 +20,8 @@ const AREA_A_ROL: Record<string, string> = {
  *  - usuario: número de cuenta (ALU001, DOC001...) o correo institucional
  *  - area: 'alumno' | 'docente' | 'coordinacion' | 'administracion'
  * Responde con un JWT cuyo payload es el que ya esperan los middlewares:
- *   { id_usuario, id, rol }  (id = id_alumno o id_docente según el rol)
+ *   { id_usuario, id, rol, tv }  (id = id_alumno o id_docente según el rol;
+ *   tv = Usuario.token_version, para poder revocar sesiones — SEG-05)
  */
 export const login = async (req: Request, res: Response): Promise<void> => {
   const { usuario, contrasena, area } = req.body ?? {};
@@ -45,7 +47,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
   try {
     const cuentaIntentada = String(usuario).trim();
     const { rows } = await pool.query(
-      `SELECT u.id_usuario, u.numero_cuenta, u.contrasena, u.activo, r.nombre AS rol,
+      `SELECT u.id_usuario, u.numero_cuenta, u.contrasena, u.activo, u.token_version, r.nombre AS rol,
               a.id_alumno, d.id_docente, d.nombre AS docente_nombre, d.apellido AS docente_apellido
        FROM Usuario u
        INNER JOIN Rol r ON r.id_rol = u.id_rol
@@ -109,7 +111,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     const id =
       user.rol === 'Alumno' ? user.id_alumno : user.rol === 'Docente' ? user.id_docente : user.id_usuario;
 
-    const token = jwt.sign({ id_usuario: user.id_usuario, id, rol: user.rol }, secret, {
+    const token = jwt.sign({ id_usuario: user.id_usuario, id, rol: user.rol, tv: user.token_version }, secret, {
       expiresIn: '2h',
     });
 
@@ -319,7 +321,7 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     const hashedPassword = await bcrypt.hash(nuevaContrasena, salt);
 
     const result = await pool.query(
-      'UPDATE Usuario SET contrasena = $1 WHERE id_usuario = $2 RETURNING id_usuario',
+      'UPDATE Usuario SET contrasena = $1, token_version = token_version + 1 WHERE id_usuario = $2 RETURNING id_usuario',
       [hashedPassword, decoded.id_usuario]
     );
 
@@ -343,5 +345,38 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     res.status(500).json({
       mensaje: 'Error interno del servidor al restablecer la contraseña.',
     });
+  }
+};
+
+/**
+ * POST /api/auth/logout  (requiere token)
+ * Incrementa Usuario.token_version: invalida este token y cualquier otro emitido
+ * antes para la misma cuenta (otras pestañas o dispositivos) — SEG-05.
+ */
+export const cerrarSesion = async (req: AuthRequest, res: Response): Promise<void> => {
+  const idUsuario = Number(req.user?.id_usuario);
+  if (!Number.isInteger(idUsuario) || idUsuario <= 0) {
+    res.status(401).json({ mensaje: 'Sesión no válida.' });
+    return;
+  }
+
+  try {
+    await pool.query('UPDATE Usuario SET token_version = token_version + 1 WHERE id_usuario = $1', [
+      idUsuario,
+    ]);
+
+    await registrarAuditoria({
+      idUsuario,
+      accion: 'LOGOUT',
+      entidad: 'Sesion',
+      idEntidad: idUsuario,
+      detalle: 'Cierre de sesión: sesiones anteriores de la cuenta invalidadas.',
+      req,
+    });
+
+    res.status(200).json({ mensaje: 'Sesión cerrada correctamente.' });
+  } catch (error) {
+    console.error('Error en cerrarSesion:', error);
+    res.status(500).json({ mensaje: 'Error interno del servidor al cerrar la sesión.' });
   }
 };
