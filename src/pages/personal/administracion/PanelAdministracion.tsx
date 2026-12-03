@@ -1,10 +1,12 @@
-import { useState, useEffect, useCallback, type FormEvent, type ReactNode } from 'react'
+import { useState, useEffect, useCallback, useRef, type FormEvent, type ReactNode } from 'react'
 import Layout from '../../../components/Layout'
 import ParticipacionAlumnos from '../../../components/ParticipacionAlumnos'
 import GestionInstalaciones from '../../../components/GestionInstalaciones'
 import ResultadosInstalaciones from '../../../components/ResultadosInstalaciones'
 import BitacoraAuditoria from '../../../components/BitacoraAuditoria'
 import { useAuth } from '../../../context/AuthContext'
+import { useNavigate } from '../../../router'
+import { ErrorAPI } from '../../../services/evaluacionService'
 import {
   obtenerUsuariosAPI,
   crearUsuarioAPI,
@@ -59,12 +61,26 @@ function normalizarTexto(texto: string): string {
 }
 
 export default function PanelAdministracion() {
-  const { usuario } = useAuth()
+  const { usuario, cerrarSesion } = useAuth()
+  const navigate = useNavigate()
   const token = usuario?.token || ''
 
   const [activa, setActiva] = useState('usuarios')
   const [errorApi, setErrorApi] = useState('')
   const [mensajeInfo, setMensajeInfo] = useState('')
+
+  // SEG-12: si cualquier llamada responde 401 (token vencido, revocado o cuenta desactivada),
+  // se cierra la sesión y se manda al login en lugar de dejar el panel abierto mostrando errores.
+  // Va en una ref para que las funciones cargar* (useCallback) no cambien en cada render.
+  const manejarErrorRef = useRef<(err: unknown) => void>(() => {})
+  manejarErrorRef.current = (err: unknown) => {
+    if (err instanceof ErrorAPI && err.status === 401) {
+      cerrarSesion()
+      navigate('/personal/administracion/login', { replace: true })
+      return
+    }
+    setErrorApi((err as Error)?.message || 'Ocurrió un error inesperado.')
+  }
 
   const [usuarios, setUsuarios] = useState<UsuarioFila[]>([])
   const [listaDocentes, setListaDocentes] = useState<DocenteAdmin[]>([])
@@ -82,7 +98,7 @@ export default function PanelAdministracion() {
       const data = await obtenerUsuariosAPI(token)
       setUsuarios(data)
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -92,7 +108,7 @@ export default function PanelAdministracion() {
       const data = await obtenerDocentesAPI(token)
       setListaDocentes(data)
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -107,7 +123,7 @@ export default function PanelAdministracion() {
         }))
       )
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -117,7 +133,7 @@ export default function PanelAdministracion() {
       const data = await obtenerPreguntasAPI(token)
       setListaPreguntas(data)
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -133,7 +149,7 @@ export default function PanelAdministracion() {
         }))
       )
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -165,7 +181,7 @@ export default function PanelAdministracion() {
       )
       await cargarUsuarios()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -178,7 +194,7 @@ export default function PanelAdministracion() {
       await cargarUsuarios()
       await cargarDocentes()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -205,7 +221,7 @@ export default function PanelAdministracion() {
       await cargarDocentes()
       await cargarUsuarios()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -220,7 +236,7 @@ export default function PanelAdministracion() {
       await cargarDocentes()
       await cargarUsuarios()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -240,7 +256,7 @@ export default function PanelAdministracion() {
       )
       await cargarMaterias()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -252,7 +268,7 @@ export default function PanelAdministracion() {
       await eliminarMateriaAPI(idObjetivo, token)
       await cargarMaterias()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -272,7 +288,7 @@ export default function PanelAdministracion() {
       )
       await cargarPreguntas()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -283,7 +299,7 @@ export default function PanelAdministracion() {
       await eliminarPreguntaAPI(pregunta.id_pregunta, token)
       await cargarPreguntas()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -302,7 +318,7 @@ export default function PanelAdministracion() {
       )
       await cargarPeriodos()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -313,7 +329,7 @@ export default function PanelAdministracion() {
       await toggleCicloAPI(idCiclo, true, token)
       await cargarPeriodos()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -348,7 +364,7 @@ export default function PanelAdministracion() {
       await cargarDocentes()
       return true
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
       return false
     }
   }
@@ -372,7 +388,7 @@ export default function PanelAdministracion() {
       await cargarPeriodos()
       return true
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
       return false
     }
   }

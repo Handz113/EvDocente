@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import pool from '../config/db';
+import { obtenerJwtSecret } from '../config/seguridad';
 
 // Extender la interfaz Request para incluir los datos del usuario decodificados del token
 export interface AuthRequest extends Request {
@@ -30,10 +31,10 @@ export const verificarToken = async (
     }
 
     const token = authHeader.split(' ')[1];
-    const secret = process.env.JWT_SECRET;
+    const secret = obtenerJwtSecret();
 
     if (!secret) {
-      console.error('JWT_SECRET no está definido en las variables de entorno.');
+      console.error('JWT_SECRET no está definido o tiene menos de 32 caracteres.');
       res.status(500).json({ mensaje: 'Error interno del servidor.' });
       return;
     }
