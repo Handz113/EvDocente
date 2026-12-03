@@ -13,6 +13,8 @@ import participacionRoutes from './routes/participacionRoutes';
 import instalacionRoutes from './routes/instalacionRoutes';
 import adminRoutes from './routes/adminRoutes';
 import reporteRoutes from './routes/reporteRoutes';
+import recordatoriosRoutes from './routes/recordatoriosRoutes';
+import { iniciarCronRecordatorios } from './services/recordatoriosService';
 import {
   limiteLogin,
   limiteRecuperarPassword,
@@ -110,6 +112,7 @@ app.use('/api/participacion', participacionRoutes);
 app.use('/api/instalaciones', instalacionRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/reportes', reporteRoutes);
+app.use('/api/recordatorios', recordatoriosRoutes);
 
 // =========================
 // FRONTEND COMPILADO (producción)
@@ -145,4 +148,5 @@ const PORT = process.env.BACKEND_PORT || process.env.PORT || 3000;
 
 app.listen(PORT, () => {
     console.log(`Servidor Backend de Evaluación Docente corriendo en http://localhost:${PORT}`);
+    iniciarCronRecordatorios();
 });
