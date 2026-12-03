@@ -104,9 +104,12 @@ export default function LoginArea() {
           {enviando ? 'Entrando...' : `Entrar como ${info.nombre.toLowerCase()}`}
         </button>
 
-        <p className="text-xs text-[#5d6678] dark:text-slate-400 text-center mt-4">
-          Prueba: <strong className="text-[#1c2333] dark:text-slate-200">{info.ejemplo}</strong> / <strong className="text-[#1c2333] dark:text-slate-200">demo123</strong>
-        </p>
+        {/* Solo en desarrollo: import.meta.env.DEV es false en el build y el bloque no entra a dist/ */}
+        {import.meta.env.DEV && (
+          <p className="text-xs text-[#5d6678] dark:text-slate-400 text-center mt-4">
+            Prueba: <strong className="text-[#1c2333] dark:text-slate-200">{info.ejemplo}</strong> / <strong className="text-[#1c2333] dark:text-slate-200">demo123</strong>
+          </p>
+        )}
 
         <div className="text-center mt-5">
           <Link to="/personal" className="text-xs font-semibold text-[#5d6678] dark:text-slate-400 hover:text-[#0f766e] dark:hover:text-teal-400 transition-colors">

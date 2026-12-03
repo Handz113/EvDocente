@@ -24,6 +24,11 @@ export const enviarCorreoRecuperacion = async (
   destinatario: string,
   token: string,
 ): Promise<void> => {
+  if (process.env.SMTP_DRY_RUN === "true") {
+    console.log(`[MAILER DRY-RUN] (recuperacion-password) para=${destinatario}`)
+    return
+  }
+
   const baseUrl = (process.env.FRONTEND_URL || "http://localhost:8443").replace(/\/+$/, "")
   const resetUrl = `${baseUrl}/reset-password?token=${token}`
 

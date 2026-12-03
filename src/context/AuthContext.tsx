@@ -39,6 +39,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const cerrarSesion = () => {
+    // SEG-05: avisa al backend para invalidar el token (best-effort; no bloquea el cierre local).
+    // Con un token ya inválido responde 401 y se ignora.
+    const token = usuario?.token
+    if (token) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        keepalive: true,
+      }).catch(() => {})
+    }
     setUsuario(null)
     try {
       localStorage.removeItem('ev_usuario')
