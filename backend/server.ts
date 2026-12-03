@@ -21,9 +21,15 @@ import {
   limiteResetPassword,
   limiteReportes,
 } from './middlewares/rateLimit';
+import { obtenerJwtSecret, LONGITUD_MINIMA_JWT_SECRET } from './config/seguridad';
+import { auditarAccesosDenegados, manejadorErrores } from './middlewares/errores';
 
-if (!process.env.JWT_SECRET) {
-  console.error('Error crítico de seguridad: JWT_SECRET no está definido en las variables de entorno.');
+// SEG-15: el servidor no arranca sin un JWT_SECRET robusto (mínimo 32 caracteres).
+// Genera uno con: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+if (!obtenerJwtSecret()) {
+  console.error(
+    `Error crítico de seguridad: JWT_SECRET no está definido o tiene menos de ${LONGITUD_MINIMA_JWT_SECRET} caracteres.`
+  );
   process.exit(1);
 }
 
@@ -69,6 +75,9 @@ app.use(
 
 // Middleware para poder recibir JSON en el body de las peticiones (acotado a 16kb)
 app.use(express.json({ limit: '16kb' }));
+
+// SEG-18: toda respuesta 403 de la API queda en la bitácora de auditoría
+app.use(auditarAccesosDenegados);
 
 // =========================
 // RUTAS DE LA API
@@ -126,6 +135,9 @@ if (fs.existsSync(indexHtml)) {
 app.use((req, res) => {
     res.status(404).json({ mensaje: 'Ruta no encontrada' });
 });
+
+// SEG-17: manejador global de errores (siempre JSON, sin stack trace). Va al final.
+app.use(manejadorErrores);
 
 // =========================
 // INICIO DEL SERVIDOR
