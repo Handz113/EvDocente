@@ -34,6 +34,8 @@ export interface DocenteAdmin {
   numero_cuenta?: string;
   correo_institucional?: string;
   activo: boolean;
+  /** Solo en la respuesta de creación cuando el sistema generó una contraseña temporal */
+  contrasena_temporal?: string
 }
 
 export interface CrearDocentePayload {

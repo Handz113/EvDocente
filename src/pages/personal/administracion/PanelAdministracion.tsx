@@ -149,11 +149,16 @@ export default function PanelAdministracion() {
     setErrorApi('')
     setMensajeInfo('')
     try {
+      const contrasenaInicial = String(nuevo.contrasena || '')
+      if (!contrasenaInicial) {
+        setErrorApi('La contraseña inicial es obligatoria.')
+        return
+      }
       await crearUsuarioAPI(
         {
           numero_cuenta: String(nuevo.numero_cuenta || '').trim(),
           correo_institucional: String(nuevo.correo_institucional || '').trim(),
-          contrasena: String(nuevo.contrasena || 'demo123'),
+          contrasena: contrasenaInicial,
           rol: String(nuevo.rol || 'Docente'),
         },
         token
@@ -182,7 +187,7 @@ export default function PanelAdministracion() {
     setMensajeInfo('')
     try {
       const nombreCompleto = String(nuevo.nombre_completo || nuevo.nombre || '').trim()
-      await crearDocenteAPI(
+      const creado = await crearDocenteAPI(
         {
           numero_cuenta: String(nuevo.numero_cuenta || '').trim() || undefined,
           correo_institucional: String(nuevo.correo_institucional || '').trim() || undefined,
@@ -192,6 +197,11 @@ export default function PanelAdministracion() {
         },
         token
       )
+      if (creado.contrasena_temporal) {
+        setMensajeInfo(
+          `Docente creado. Contraseña temporal (se muestra solo ahora): ${creado.contrasena_temporal}. Compártela por un canal seguro y pídele que la cambie.`
+        )
+      }
       await cargarDocentes()
       await cargarUsuarios()
     } catch (err) {
