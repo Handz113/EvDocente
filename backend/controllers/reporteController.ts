@@ -278,25 +278,48 @@ function generarBufferPDF(datos: {
  */
 export const descargarReporteDocentePDF = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const idUsuarioToken = req.user?.id_usuario;
-    const idDocenteToken = req.user?.id;
-    const identificador = Number(idDocenteToken || idUsuarioToken);
+    const rolToken = req.user?.rol;
+    let docenteRes;
 
-    if (!identificador || Number.isNaN(identificador)) {
-      res.status(401).json({ mensaje: 'No se pudo identificar al docente autenticado.' });
+    // 1. Obtener datos del docente según el rol autenticado (SEG-02)
+    if (rolToken === 'Docente') {
+      const idUsuarioToken = Number(req.user?.id_usuario);
+      if (!Number.isInteger(idUsuarioToken) || idUsuarioToken <= 0) {
+        res.status(401).json({ mensaje: 'No se pudo identificar al docente autenticado.' });
+        return;
+      }
+
+      docenteRes = await pool.query(
+        `SELECT d.id_docente, d.nombre, d.apellido, d.departamento, u.correo_institucional
+         FROM Docente d
+         INNER JOIN Usuario u ON u.id_usuario = d.id_usuario
+         WHERE d.id_usuario = $1
+         LIMIT 1`,
+        [idUsuarioToken]
+      );
+    } else if (rolToken === 'Administrador' || rolToken === 'Coordinador') {
+      const paramRaw =
+        (req.params as Record<string, string | undefined>)?.id ??
+        (req.params as Record<string, string | undefined>)?.docenteId;
+      const idDocenteParam = Number(paramRaw);
+
+      if (!paramRaw || !Number.isInteger(idDocenteParam) || idDocenteParam <= 0) {
+        res.status(400).json({ mensaje: 'Identificador de docente inválido. Se requiere un ID numérico.' });
+        return;
+      }
+
+      docenteRes = await pool.query(
+        `SELECT d.id_docente, d.nombre, d.apellido, d.departamento, u.correo_institucional
+         FROM Docente d
+         INNER JOIN Usuario u ON u.id_usuario = d.id_usuario
+         WHERE d.id_docente = $1
+         LIMIT 1`,
+        [idDocenteParam]
+      );
+    } else {
+      res.status(403).json({ mensaje: 'No tienes los permisos necesarios para acceder a este recurso.' });
       return;
     }
-
-    // 1. Obtener datos del docente
-    const docenteRes = await pool.query(
-      `SELECT d.id_docente, d.nombre, d.apellido, d.departamento, u.correo_institucional
-       FROM Docente d
-       INNER JOIN Usuario u ON u.id_usuario = d.id_usuario
-       WHERE d.id_docente = $1 OR d.id_usuario = $1
-       ORDER BY (CASE WHEN d.id_docente = $1 THEN 0 ELSE 1 END)
-       LIMIT 1`,
-      [identificador]
-    );
 
     if (docenteRes.rows.length === 0) {
       res.status(404).json({ mensaje: 'No se encontró el perfil del docente.' });
@@ -1322,12 +1345,25 @@ export const descargarReporteCoordinacionExcel = async (req: AuthRequest, res: R
   }
 };
 
-function escaparCampoCSV(valor: string | number | null | undefined): string {
-  const texto = valor === null || valor === undefined ? '' : String(valor);
-  if (texto.includes(',') || texto.includes('"') || texto.includes('\n') || texto.includes('\r')) {
-    return `"${texto.replace(/"/g, '""')}"`;
+/**
+ * Escapa y neutraliza una celda CSV contra inyección de fórmulas y conforme a RFC 4180 (SEG-21).
+ */
+export function escaparCeldaCsv(valor: unknown): string {
+  if (valor === null || valor === undefined) {
+    return '';
   }
-  return texto;
+  if (typeof valor === 'number') {
+    return Number.isFinite(valor) ? String(valor) : '';
+  }
+
+  const texto = String(valor);
+  const neutralizado = /^[\t\r]|^\s*[=+\-@]/.test(texto);
+  const resultado = neutralizado ? `'${texto}` : texto;
+
+  if (neutralizado || /[",\n\r]/.test(resultado)) {
+    return `"${resultado.replace(/"/g, '""')}"`;
+  }
+  return resultado;
 }
 
 /**
@@ -1346,13 +1382,13 @@ export const descargarReporteCoordinacionCSV = async (req: AuthRequest, res: Res
     const lineas = datos.filas.map((fila) => {
       const promedioTexto = fila.promedio !== null ? fila.promedio.toFixed(1) : 'Sin evaluaciones';
       return [
-        escaparCampoCSV(fila.id),
-        escaparCampoCSV(fila.nombre),
-        escaparCampoCSV(fila.departamento),
-        escaparCampoCSV(fila.materia),
-        escaparCampoCSV(fila.crn),
-        escaparCampoCSV(promedioTexto),
-        escaparCampoCSV(fila.clasificacion),
+        escaparCeldaCsv(fila.id),
+        escaparCeldaCsv(fila.nombre),
+        escaparCeldaCsv(fila.departamento),
+        escaparCeldaCsv(fila.materia),
+        escaparCeldaCsv(fila.crn),
+        escaparCeldaCsv(promedioTexto),
+        escaparCeldaCsv(fila.clasificacion),
       ].join(',');
     });
 

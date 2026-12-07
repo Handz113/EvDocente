@@ -184,7 +184,7 @@ export const solicitarRecuperacion = async (req: Request, res: Response): Promis
 
     try {
       const result = await pool.query(
-        'SELECT id_usuario, correo_institucional, contrasena FROM Usuario WHERE LOWER(correo_institucional) = $1 LIMIT 1',
+        'SELECT id_usuario, correo_institucional, contrasena, activo FROM Usuario WHERE LOWER(correo_institucional) = $1 LIMIT 1',
         [correoLimpio]
       );
       user = result.rows[0];
@@ -192,7 +192,7 @@ export const solicitarRecuperacion = async (req: Request, res: Response): Promis
       // Fallback si la columna se llama correo en lugar de correo_institucional
       if (dbErr?.message && dbErr.message.includes('correo_institucional')) {
         const result = await pool.query(
-          'SELECT id_usuario, correo, contrasena FROM Usuario WHERE LOWER(correo) = $1 LIMIT 1',
+          'SELECT id_usuario, correo, contrasena, activo FROM Usuario WHERE LOWER(correo) = $1 LIMIT 1',
           [correoLimpio]
         );
         user = result.rows[0];
@@ -201,16 +201,27 @@ export const solicitarRecuperacion = async (req: Request, res: Response): Promis
       }
     }
 
-    if (!user) {
-      await registrarAuditoria({
-        idUsuario: null,
-        numeroCuenta: correoLimpio,
-        rol: null,
-        accion: 'SOLICITUD_RESET_PASSWORD',
-        entidad: 'Sesion',
-        detalle: 'Solicitud de recuperación de contraseña para un correo no registrado.',
-        req,
-      });
+    if (!user || user.activo !== true) {
+      await registrarAuditoria(
+        !user
+          ? {
+              idUsuario: null,
+              numeroCuenta: correoLimpio,
+              rol: null,
+              accion: 'SOLICITUD_RESET_PASSWORD',
+              entidad: 'Sesion',
+              detalle: 'Solicitud de recuperación de contraseña para un correo no registrado.',
+              req,
+            }
+          : {
+              idUsuario: user.id_usuario,
+              accion: 'SOLICITUD_RESET_PASSWORD',
+              entidad: 'Sesion',
+              idEntidad: user.id_usuario,
+              detalle: 'Solicitud de recuperación de contraseña ignorada: cuenta desactivada.',
+              req,
+            }
+      );
       res.status(200).json({
         mensaje: 'Si el correo está registrado, recibirás un enlace de recuperación.',
       });
@@ -310,12 +321,12 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     }
 
     const userResult = await pool.query(
-      'SELECT id_usuario, contrasena FROM Usuario WHERE id_usuario = $1 LIMIT 1',
+      'SELECT id_usuario, contrasena, activo FROM Usuario WHERE id_usuario = $1 LIMIT 1',
       [preDecoded.id_usuario]
     );
     const user = userResult.rows[0];
 
-    if (!user) {
+    if (!user || user.activo !== true) {
       res.status(401).json({ mensaje: MENSAJE_TOKEN_INVALIDO });
       return;
     }
@@ -343,7 +354,7 @@ export const restablecerPassword = async (req: Request, res: Response): Promise<
     const hashedPassword = await bcrypt.hash(nuevaContrasena, salt);
 
     const result = await pool.query(
-      'UPDATE Usuario SET contrasena = $1, token_version = token_version + 1 WHERE id_usuario = $2 RETURNING id_usuario',
+      'UPDATE Usuario SET contrasena = $1, token_version = token_version + 1 WHERE id_usuario = $2 AND activo = TRUE RETURNING id_usuario',
       [hashedPassword, decoded.id_usuario]
     );
 

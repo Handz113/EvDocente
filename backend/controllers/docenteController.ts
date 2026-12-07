@@ -128,16 +128,22 @@ export const obtenerResultadosDocente = async (
  * Si no se proporciona id_ciclo, filtra por el ciclo escolar activo por defecto.
  */
 export const misResultados = async (req: AuthRequest, res: Response): Promise<void> => {
-  const idDocente = req.user?.id;
-  if (!idDocente) {
+  const idUsuario = Number(req.user?.id_usuario);
+  if (!Number.isInteger(idUsuario) || idUsuario <= 0) {
     res.status(401).json({ mensaje: 'No se pudo identificar al docente en la petición.' });
     return;
   }
 
   try {
+    const perfil = await pool.query('SELECT id_docente FROM Docente WHERE id_usuario = $1 LIMIT 1', [idUsuario]);
+    if (perfil.rows.length === 0) {
+      res.status(404).json({ mensaje: 'No se encontró el perfil del docente.' });
+      return;
+    }
+
     const idCicloRaw = req.query.id_ciclo;
     const data = await obtenerResultadosDocente(
-      idDocente,
+      perfil.rows[0].id_docente,
       idCicloRaw ? String(idCicloRaw) : null
     );
     res.json(data);
