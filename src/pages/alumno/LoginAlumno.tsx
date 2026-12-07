@@ -106,13 +106,6 @@ export default function LoginAlumno() {
           {enviando ? 'Entrando...' : 'Iniciar sesión'}
         </button>
 
-        {/* Solo en desarrollo: import.meta.env.DEV es false en el build y el bloque no entra a dist/ */}
-        {import.meta.env.DEV && (
-          <p className="text-xs text-[#5d6678] dark:text-slate-400 text-center mt-4">
-            Prueba: <strong className="text-[#1c2333] dark:text-slate-200">ALU001</strong> / <strong className="text-[#1c2333] dark:text-slate-200">demo123</strong>
-          </p>
-        )}
-
         <div className="text-center mt-5">
           <Link to="/" className="text-xs font-semibold text-[#5d6678] dark:text-slate-400 hover:text-[#2557d6] dark:hover:text-blue-400 transition-colors">
             ← Volver al inicio
