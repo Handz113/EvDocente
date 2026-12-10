@@ -2,7 +2,12 @@ import { useState, useEffect, type FormEvent } from 'react'
 import { useParams, useNavigate } from '../../router'
 import Layout from '../../components/Layout'
 import { useAuth } from '../../context/AuthContext'
-import { ESCALA_VALORES, ErrorAPI } from '../../services/evaluacionService'
+import {
+  ESCALA_VALORES,
+  ErrorAPI,
+  esErrorNoAutenticado,
+  esPerfilAcademicoPendiente,
+} from '../../services/evaluacionService'
 import {
   DIMENSIONES,
   obtenerPreguntasInstalacionAPI,
@@ -41,7 +46,11 @@ export default function EvaluacionInstalacion() {
         setAccesoRestringido(false)
       })
       .catch((err) => {
-        if (err instanceof ErrorAPI && err.status === 401) return sesionVencida()
+        if (esErrorNoAutenticado(err)) return sesionVencida()
+        if (esPerfilAcademicoPendiente(err)) {
+          navigate('/alumno/inicio', { replace: true })
+          return
+        }
         if (err instanceof ErrorAPI && err.status === 403) {
           setAccesoRestringido(true)
         }
@@ -111,7 +120,11 @@ export default function EvaluacionInstalacion() {
       )
       navigate('/alumno/listo', { state: { instalacion: instalacion.nombre } })
     } catch (err) {
-      if (err instanceof ErrorAPI && err.status === 401) return sesionVencida()
+      if (esErrorNoAutenticado(err)) return sesionVencida()
+      if (esPerfilAcademicoPendiente(err)) {
+        navigate('/alumno/inicio', { replace: true })
+        return
+      }
       setError((err as Error).message)
     } finally {
       setEnviando(false)

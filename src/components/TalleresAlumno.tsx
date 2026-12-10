@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from '../router'
 import { useAuth } from '../context/AuthContext'
-import { ErrorAPI } from '../services/evaluacionService'
+import { esErrorNoAutenticado, esPerfilAcademicoPendiente } from '../services/evaluacionService'
 import { listarInstalacionesAlumnoAPI, type InstalacionAlumno } from '../services/instalacionService'
 
 /** Tarjetas de talleres y laboratorios del ciclo activo (Pendiente / Evaluada). */
@@ -13,16 +13,18 @@ export default function TalleresAlumno() {
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (!usuario?.token) return
     // GET /api/instalaciones — activas y si ya se evaluaron en el ciclo activo
-    listarInstalacionesAlumnoAPI(usuario?.token || '')
+    listarInstalacionesAlumnoAPI(usuario.token)
       .then((data) => setInstalaciones(data.instalaciones))
       .catch((err) => {
-        if (err instanceof ErrorAPI && err.status === 401) {
+        if (esErrorNoAutenticado(err)) {
           cerrarSesion()
           navigate('/alumno', { replace: true })
           return
         }
-        setError(err.message)
+        if (esPerfilAcademicoPendiente(err)) return
+        setError(err instanceof Error ? err.message : 'Error al cargar instalaciones.')
       })
       .finally(() => setCargando(false))
   }, [usuario?.token])

@@ -128,11 +128,31 @@ export const DOCENTES_CATALOGO: DocenteResumen[] = [
 // CONEXIÓN CON EL BACKEND (Express en :3000, vía proxy de Vite)
 // ==========================================================
 
-/** Error de la API con el código HTTP, para que las vistas distingan 401 (sesión vencida). */
+export const CODIGO_PERFIL_ACADEMICO_PENDIENTE = 'PERFIL_ACADEMICO_PENDIENTE'
+
+/** Error de la API con el código HTTP y código de negocio opcional. */
 export class ErrorAPI extends Error {
-  constructor(mensaje: string, public status: number) {
+  constructor(
+    mensaje: string,
+    public status: number,
+    public code?: string
+  ) {
     super(mensaje)
   }
+}
+
+/** True únicamente ante un 401 real de autenticación (token inválido, expirado o revocado). */
+export function esErrorNoAutenticado(err: unknown): err is ErrorAPI {
+  return (
+    err instanceof ErrorAPI &&
+    err.status === 401 &&
+    err.code !== CODIGO_PERFIL_ACADEMICO_PENDIENTE
+  )
+}
+
+/** True cuando el backend indica que el alumno autenticado aún no tiene fila en la tabla Alumno. */
+export function esPerfilAcademicoPendiente(err: unknown): err is ErrorAPI {
+  return err instanceof ErrorAPI && err.code === CODIGO_PERFIL_ACADEMICO_PENDIENTE
 }
 
 export async function peticion<T>(ruta: string, opciones: RequestInit = {}, token?: string): Promise<T> {
@@ -156,7 +176,12 @@ export async function peticion<T>(ruta: string, opciones: RequestInit = {}, toke
       response.status === 502 || response.status === 504
         ? 'El backend no está corriendo (npm run dev:backend).'
         : 'Error al comunicarse con el servidor.'
-    throw new ErrorAPI(data.mensaje || porDefecto, response.status)
+    const mensaje =
+      (typeof data?.mensaje === 'string' && data.mensaje) ||
+      (typeof data?.message === 'string' && data.message) ||
+      porDefecto
+    const code = typeof data?.code === 'string' ? data.code : undefined
+    throw new ErrorAPI(mensaje, response.status, code)
   }
   return data as T
 }
@@ -165,7 +190,7 @@ export interface RespuestaLogin {
   token: string
   usuario: {
     rol: 'alumno' | 'docente' | 'coordinacion' | 'administracion'
-    id: number
+    id: number | null
     matricula: string
     numero_cuenta?: string
     nombre: string
