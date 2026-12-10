@@ -6,7 +6,9 @@ export interface UsuarioAutenticado {
   rol: RolUsuario
   id?: number | string
   matricula?: string
+  numero_cuenta?: string
   nombre: string
+  correo?: string
   docenteId?: string
   token?: string
 }
@@ -59,7 +61,9 @@ function sesionesIguales(a: UsuarioAutenticado | null, b: UsuarioAutenticado | n
     a.rol === b.rol &&
     a.id === b.id &&
     a.matricula === b.matricula &&
+    a.numero_cuenta === b.numero_cuenta &&
     a.nombre === b.nombre &&
+    a.correo === b.correo &&
     a.docenteId === b.docenteId &&
     a.token === b.token
   )

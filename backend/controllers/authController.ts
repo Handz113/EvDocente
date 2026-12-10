@@ -48,7 +48,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT u.id_usuario, u.numero_cuenta, u.contrasena, u.activo, u.token_version, r.nombre AS rol,
+      `SELECT u.id_usuario, u.numero_cuenta, u.correo_institucional, u.contrasena, u.activo, u.token_version, r.nombre AS rol,
               a.id_alumno, d.id_docente, d.nombre AS docente_nombre, d.apellido AS docente_apellido
        FROM Usuario u
        INNER JOIN Rol r ON r.id_rol = u.id_rol
@@ -124,14 +124,22 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       expiresIn: '2h',
     });
 
+    const nombreDocente = [user.docente_nombre, user.docente_apellido]
+      .filter((parte): parte is string => typeof parte === 'string' && parte.trim().length > 0)
+      .join(' ')
+      .trim();
+
     const nombre =
       user.rol === 'Docente'
-        ? `${user.docente_nombre} ${user.docente_apellido}`
+        ? nombreDocente || user.numero_cuenta || 'Docente'
         : user.rol === 'Alumno'
           ? 'Alumno'
           : user.rol === 'Coordinador'
             ? 'Coordinación Académica'
             : 'Administración';
+
+    const correo =
+      typeof user.correo_institucional === 'string' ? user.correo_institucional.trim() : '';
 
     await registrarAuditoria({
       idUsuario: user.id_usuario,
@@ -151,6 +159,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         id,
         matricula: user.numero_cuenta,
         nombre,
+        correo,
         docenteId: user.rol === 'Docente' ? String(user.id_docente) : undefined,
       },
     });
