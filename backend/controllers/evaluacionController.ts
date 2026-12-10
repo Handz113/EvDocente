@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import pool from '../config/db';
+import { AuthRequest } from '../middlewares/auth';
 import { motivoPeriodoCerrado } from '../services/periodoEvaluacion';
+import { RESPUESTA_PERFIL_ACADEMICO_PENDIENTE } from './alumnoController';
 
 /**
  * GET /api/evaluaciones/preguntas
@@ -49,9 +51,31 @@ export const obtenerPreguntasDocente = async (_req: Request, res: Response): Pro
   }
 };
 
-export const crearEvaluacion = async (req: Request, res: Response): Promise<void> => {
-  const idAlumno = (req as any).user?.id || (req as any).user?.matricula;
-  const { crn, calificaciones, comentarios } = req.body;
+export const crearEvaluacion = async (req: AuthRequest, res: Response): Promise<void> => {
+  const idUsuario = Number(req.user?.id_usuario);
+  if (!Number.isInteger(idUsuario) || idUsuario <= 0) {
+    res.status(401).json({ mensaje: 'Sesión no válida. Inicia sesión de nuevo.' });
+    return;
+  }
+
+  let idAlumno: number;
+  try {
+    const perfil = await pool.query(
+      'SELECT id_alumno FROM Alumno WHERE id_usuario = $1 LIMIT 1',
+      [idUsuario]
+    );
+    if (perfil.rows.length === 0) {
+      res.status(404).json(RESPUESTA_PERFIL_ACADEMICO_PENDIENTE);
+      return;
+    }
+    idAlumno = Number(perfil.rows[0].id_alumno);
+  } catch (error) {
+    console.error('Error al verificar el perfil del alumno:', error);
+    res.status(500).json({ mensaje: 'Error interno del servidor al procesar la evaluación.' });
+    return;
+  }
+
+  const { crn, calificaciones, comentarios } = req.body ?? {};
 
   if (!crn || !calificaciones || !Array.isArray(calificaciones) || calificaciones.length === 0) {
     res.status(400).json({
@@ -70,11 +94,6 @@ export const crearEvaluacion = async (req: Request, res: Response): Promise<void
     res.status(400).json({
       mensaje: 'Calificaciones inválidas. Solo se permiten los valores 0, 2.5, 5, 7.5 y 10 en la escala de evaluación.'
     });
-    return;
-  }
-
-  if (!idAlumno) {
-    res.status(401).json({ mensaje: 'No se pudo identificar al alumno en la petición.' });
     return;
   }
 

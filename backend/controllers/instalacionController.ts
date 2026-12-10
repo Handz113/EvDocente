@@ -4,6 +4,7 @@ import pool from '../config/db';
 import { AuthRequest } from '../middlewares/auth';
 import { motivoPeriodoCerrado } from '../services/periodoEvaluacion';
 import { registrarAuditoria } from '../services/auditoriaService';
+import { RESPUESTA_PERFIL_ACADEMICO_PENDIENTE } from './alumnoController';
 
 // =========================
 // MÓDULO TALLERES Y LABORATORIOS
@@ -57,54 +58,40 @@ const normalizarCarrera = (valor: unknown): { ok: boolean; valor: string | null 
 };
 
 /**
- * Consulta la carrera y si el alumno corresponde a la cuenta demo ALU001
- * (única excepción habilitada para ver/evaluar todas las instalaciones).
+ * Consulta el perfil académico del alumno autenticado (por id_usuario) y si
+ * corresponde a la cuenta demo ALU001 (única excepción habilitada para ver/evaluar todas las instalaciones).
  */
 const obtenerPerfilAlumno = async (
   db: PoolClient | typeof pool,
-  idAlumno: number
-): Promise<{ carrera: string; esDemo: boolean } | null> => {
+  idUsuario: number
+): Promise<{ idAlumno: number; carrera: string; esDemo: boolean } | null> => {
   const { rows } = await db.query(
-    `SELECT COALESCE(TRIM(a.carrera), '') AS carrera,
+    `SELECT a.id_alumno,
+            COALESCE(TRIM(a.carrera), '') AS carrera,
             UPPER(TRIM(u.numero_cuenta)) = 'ALU001' AS es_demo
      FROM Alumno a
      INNER JOIN Usuario u ON u.id_usuario = a.id_usuario
-     WHERE a.id_alumno = $1
+     WHERE a.id_usuario = $1
      LIMIT 1`,
-    [idAlumno]
+    [idUsuario]
   );
   if (rows.length === 0) return null;
   return {
+    idAlumno: Number(rows[0].id_alumno),
     carrera: rows[0].carrera,
     esDemo: Boolean(rows[0].es_demo),
   };
 };
 
-/** Valida en SQL si el alumno puede acceder a la instalación según su carrera (o por ser ALU001). */
-const validarAccesoAlumnoInstalacion = async (
-  db: PoolClient | typeof pool,
-  idAlumno: number,
+/** Valida si el alumno puede acceder a la instalación según su carrera (o por ser ALU001). */
+const tieneAccesoInstalacion = (
+  perfil: { carrera: string; esDemo: boolean },
   carreraInstalacion: string | null
-): Promise<{ existeAlumno: boolean; permitido: boolean }> => {
-  const { rows } = await db.query(
-    `SELECT (
-              UPPER(TRIM(u.numero_cuenta)) = 'ALU001'
-              OR $2::varchar IS NULL
-              OR TRIM($2::varchar) = ''
-              OR (
-                a.carrera IS NOT NULL
-                AND TRIM(a.carrera) <> ''
-                AND LOWER(TRIM($2::varchar)) = LOWER(TRIM(a.carrera))
-              )
-            ) AS permitido
-     FROM Alumno a
-     INNER JOIN Usuario u ON u.id_usuario = a.id_usuario
-     WHERE a.id_alumno = $1
-     LIMIT 1`,
-    [idAlumno, carreraInstalacion]
-  );
-  if (rows.length === 0) return { existeAlumno: false, permitido: false };
-  return { existeAlumno: true, permitido: Boolean(rows[0].permitido) };
+): boolean => {
+  if (perfil.esDemo) return true;
+  const carreraInst = typeof carreraInstalacion === 'string' ? carreraInstalacion.trim() : '';
+  if (!carreraInst) return true;
+  return perfil.carrera.length > 0 && carreraInst.toLowerCase() === perfil.carrera.toLowerCase();
 };
 
 const obtenerCarrerasDisponibles = async (
@@ -136,16 +123,16 @@ const mapearPregunta = (r: any) => ({
  * Instalaciones activas y si el alumno del token ya evaluó cada una en el ciclo activo.
  */
 export const listarInstalacionesAlumno = async (req: AuthRequest, res: Response): Promise<void> => {
-  const idAlumno = req.user?.id;
-  if (!idAlumno) {
-    res.status(401).json({ mensaje: 'No se pudo identificar al alumno en la petición.' });
+  const idUsuario = Number(req.user?.id_usuario);
+  if (!Number.isInteger(idUsuario) || idUsuario <= 0) {
+    res.status(401).json({ mensaje: 'Sesión no válida. Inicia sesión de nuevo.' });
     return;
   }
 
   try {
-    const perfil = await obtenerPerfilAlumno(pool, idAlumno);
+    const perfil = await obtenerPerfilAlumno(pool, idUsuario);
     if (!perfil) {
-      res.status(404).json({ mensaje: 'No se encontró el perfil del alumno.' });
+      res.status(404).json(RESPUESTA_PERFIL_ACADEMICO_PENDIENTE);
       return;
     }
 
@@ -165,7 +152,7 @@ export const listarInstalacionesAlumno = async (req: AuthRequest, res: Response)
            OR ($4::text <> '' AND LOWER(TRIM(i.carrera)) = LOWER(TRIM($4)))
          )
        ORDER BY i.nombre`,
-      [idAlumno, ciclo?.id_ciclo ?? null, perfil.esDemo, perfil.carrera]
+      [perfil.idAlumno, ciclo?.id_ciclo ?? null, perfil.esDemo, perfil.carrera]
     );
 
     res.json({
@@ -184,18 +171,24 @@ export const listarInstalacionesAlumno = async (req: AuthRequest, res: Response)
  * activas (generales con id_instalacion NULL + propias), ordenadas por dimensión.
  */
 export const obtenerPreguntasInstalacion = async (req: AuthRequest, res: Response): Promise<void> => {
-  const idAlumno = req.user?.id;
+  const idUsuario = Number(req.user?.id_usuario);
   const idInstalacion = idNumerico(req.params.id);
-  if (!idAlumno) {
-    res.status(401).json({ mensaje: 'No se pudo identificar al alumno en la petición.' });
-    return;
-  }
-  if (!idInstalacion) {
-    res.status(400).json({ mensaje: 'Identificador de instalación inválido.' });
+  if (!Number.isInteger(idUsuario) || idUsuario <= 0) {
+    res.status(401).json({ mensaje: 'Sesión no válida. Inicia sesión de nuevo.' });
     return;
   }
 
   try {
+    const perfil = await obtenerPerfilAlumno(pool, idUsuario);
+    if (!perfil) {
+      res.status(404).json(RESPUESTA_PERFIL_ACADEMICO_PENDIENTE);
+      return;
+    }
+    if (!idInstalacion) {
+      res.status(400).json({ mensaje: 'Identificador de instalación inválido.' });
+      return;
+    }
+
     const instalacion = await pool.query(
       'SELECT id_instalacion, nombre, tipo, descripcion, carrera, activa FROM Instalacion WHERE id_instalacion = $1 AND activa = TRUE',
       [idInstalacion]
@@ -205,12 +198,7 @@ export const obtenerPreguntasInstalacion = async (req: AuthRequest, res: Respons
       return;
     }
 
-    const acceso = await validarAccesoAlumnoInstalacion(pool, idAlumno, instalacion.rows[0].carrera);
-    if (!acceso.existeAlumno) {
-      res.status(404).json({ mensaje: 'No se encontró el perfil del alumno.' });
-      return;
-    }
-    if (!acceso.permitido) {
+    if (!tieneAccesoInstalacion(perfil, instalacion.rows[0].carrera)) {
       res.status(403).json({ mensaje: 'Esta instalación no corresponde a tu carrera.' });
       return;
     }
@@ -221,7 +209,7 @@ export const obtenerPreguntasInstalacion = async (req: AuthRequest, res: Respons
           await pool.query(
             `SELECT 1 FROM EvaluacionInstalacion
              WHERE id_alumno = $1 AND id_instalacion = $2 AND id_ciclo = $3`,
-            [idAlumno, idInstalacion, ciclo.id_ciclo]
+            [perfil.idAlumno, idInstalacion, ciclo.id_ciclo]
           )
         ).rows.length > 0
       : false;
@@ -252,14 +240,29 @@ export const obtenerPreguntasInstalacion = async (req: AuthRequest, res: Respons
  * Debe responder exactamente todas las preguntas activas de la instalación, una vez cada una.
  */
 export const crearEvaluacionInstalacion = async (req: AuthRequest, res: Response): Promise<void> => {
-  const idAlumno = req.user?.id;
+  const idUsuario = Number(req.user?.id_usuario);
   const idInstalacion = idNumerico(req.params.id);
   const { respuestas, comentarios } = req.body ?? {};
 
-  if (!idAlumno) {
-    res.status(401).json({ mensaje: 'No se pudo identificar al alumno en la petición.' });
+  if (!Number.isInteger(idUsuario) || idUsuario <= 0) {
+    res.status(401).json({ mensaje: 'Sesión no válida. Inicia sesión de nuevo.' });
     return;
   }
+
+  let perfil: { idAlumno: number; carrera: string; esDemo: boolean } | null;
+  try {
+    perfil = await obtenerPerfilAlumno(pool, idUsuario);
+  } catch (error) {
+    console.error('Error al verificar el perfil del alumno:', error);
+    res.status(500).json({ mensaje: 'Error interno del servidor al procesar la evaluación.' });
+    return;
+  }
+  if (!perfil) {
+    res.status(404).json(RESPUESTA_PERFIL_ACADEMICO_PENDIENTE);
+    return;
+  }
+  const idAlumno = perfil.idAlumno;
+
   if (!idInstalacion) {
     res.status(400).json({ mensaje: 'Identificador de instalación inválido.' });
     return;
@@ -297,13 +300,7 @@ export const crearEvaluacionInstalacion = async (req: AuthRequest, res: Response
       return;
     }
 
-    const acceso = await validarAccesoAlumnoInstalacion(client, idAlumno, instalacion.rows[0].carrera);
-    if (!acceso.existeAlumno) {
-      await client.query('ROLLBACK');
-      res.status(404).json({ mensaje: 'No se encontró el perfil del alumno.' });
-      return;
-    }
-    if (!acceso.permitido) {
+    if (!tieneAccesoInstalacion(perfil, instalacion.rows[0].carrera)) {
       await client.query('ROLLBACK');
       res.status(403).json({ mensaje: 'Esta instalación no corresponde a tu carrera.' });
       return;
