@@ -276,7 +276,7 @@ VALUES (
         true
     );
 
--- 5. Ligar los usuarios de prueba con el Alumno y Docente para las pruebas de Brian
+-- 5. Asociar los usuarios base con sus perfiles de Docente y Alumno
 INSERT INTO
     Docente (
         id_docente,
