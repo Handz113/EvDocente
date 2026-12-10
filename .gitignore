@@ -5,12 +5,22 @@ node_modules/
 dist/
 build/
 
+# Variables de entorno locales (la plantilla sin secretos sí se sube)
 .env
 .env.*
-# La plantilla sin contraseñas sí se sube
 !.env.example
 
-# Logs de gestores de paquetes
+# Respaldos de base de datos, reportes locales y scripts auxiliares
+RespaldoDB/
+Reportes/
+sql.mjs
+*.bak
+*.dump
+*.dump.gz
+*.sql.gz
+*.backup
+
+# Logs de gestores de paquetes y ejecución
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -20,6 +30,7 @@ logs/
 
 # Archivos del sistema
 .DS_Store
+Thumbs.db
 
 # Archivos temporales de Vite / TypeScript
 .vite/

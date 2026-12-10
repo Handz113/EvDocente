@@ -1,9 +1,12 @@
-import { useState, useEffect, useCallback, type FormEvent, type ReactNode } from 'react'
+import { useState, useEffect, useCallback, useRef, type FormEvent, type ReactNode } from 'react'
 import Layout from '../../../components/Layout'
 import ParticipacionAlumnos from '../../../components/ParticipacionAlumnos'
 import GestionInstalaciones from '../../../components/GestionInstalaciones'
 import ResultadosInstalaciones from '../../../components/ResultadosInstalaciones'
+import BitacoraAuditoria from '../../../components/BitacoraAuditoria'
 import { useAuth } from '../../../context/AuthContext'
+import { useNavigate } from '../../../router'
+import { ErrorAPI } from '../../../services/evaluacionService'
 import {
   obtenerUsuariosAPI,
   crearUsuarioAPI,
@@ -38,6 +41,7 @@ const pestañas = [
   { id: 'periodos', nombre: 'Periodos' },
   { id: 'participacion', nombre: 'Participación' },
   { id: 'instalaciones', nombre: 'Talleres y Labs' },
+  { id: 'bitacora', nombre: 'Bitácora' },
 ]
 
 interface UsuarioFila extends UsuarioAdmin {
@@ -48,13 +52,35 @@ interface MateriaFila extends MateriaAdmin {
   clave_unica: string
 }
 
+function normalizarTexto(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+}
+
 export default function PanelAdministracion() {
-  const { usuario } = useAuth()
+  const { usuario, cerrarSesion } = useAuth()
+  const navigate = useNavigate()
   const token = usuario?.token || ''
 
   const [activa, setActiva] = useState('usuarios')
   const [errorApi, setErrorApi] = useState('')
   const [mensajeInfo, setMensajeInfo] = useState('')
+
+  // SEG-12: si cualquier llamada responde 401 (token vencido, revocado o cuenta desactivada),
+  // se cierra la sesión y se manda al login en lugar de dejar el panel abierto mostrando errores.
+  // Va en una ref para que las funciones cargar* (useCallback) no cambien en cada render.
+  const manejarErrorRef = useRef<(err: unknown) => void>(() => {})
+  manejarErrorRef.current = (err: unknown) => {
+    if (err instanceof ErrorAPI && err.status === 401) {
+      cerrarSesion()
+      navigate('/personal/administracion/login', { replace: true })
+      return
+    }
+    setErrorApi((err as Error)?.message || 'Ocurrió un error inesperado.')
+  }
 
   const [usuarios, setUsuarios] = useState<UsuarioFila[]>([])
   const [listaDocentes, setListaDocentes] = useState<DocenteAdmin[]>([])
@@ -64,6 +90,7 @@ export default function PanelAdministracion() {
   // Registro que se está editando (null = formulario de edición cerrado)
   const [usuarioEditando, setUsuarioEditando] = useState<UsuarioFila | null>(null)
   const [periodoEditando, setPeriodoEditando] = useState<PeriodoAdmin | null>(null)
+  const [mostrarTodosDocentes, setMostrarTodosDocentes] = useState(false)
 
   const cargarUsuarios = useCallback(async () => {
     if (!token) return
@@ -71,7 +98,7 @@ export default function PanelAdministracion() {
       const data = await obtenerUsuariosAPI(token)
       setUsuarios(data)
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -81,7 +108,7 @@ export default function PanelAdministracion() {
       const data = await obtenerDocentesAPI(token)
       setListaDocentes(data)
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -96,7 +123,7 @@ export default function PanelAdministracion() {
         }))
       )
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -106,7 +133,7 @@ export default function PanelAdministracion() {
       const data = await obtenerPreguntasAPI(token)
       setListaPreguntas(data)
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -122,7 +149,7 @@ export default function PanelAdministracion() {
         }))
       )
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }, [token])
 
@@ -138,18 +165,23 @@ export default function PanelAdministracion() {
     setErrorApi('')
     setMensajeInfo('')
     try {
+      const contrasenaInicial = String(nuevo.contrasena || '')
+      if (!contrasenaInicial) {
+        setErrorApi('La contraseña inicial es obligatoria.')
+        return
+      }
       await crearUsuarioAPI(
         {
           numero_cuenta: String(nuevo.numero_cuenta || '').trim(),
           correo_institucional: String(nuevo.correo_institucional || '').trim(),
-          contrasena: String(nuevo.contrasena || 'demo123'),
+          contrasena: contrasenaInicial,
           rol: String(nuevo.rol || 'Docente'),
         },
         token
       )
       await cargarUsuarios()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -162,7 +194,7 @@ export default function PanelAdministracion() {
       await cargarUsuarios()
       await cargarDocentes()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -171,7 +203,7 @@ export default function PanelAdministracion() {
     setMensajeInfo('')
     try {
       const nombreCompleto = String(nuevo.nombre_completo || nuevo.nombre || '').trim()
-      await crearDocenteAPI(
+      const creado = await crearDocenteAPI(
         {
           numero_cuenta: String(nuevo.numero_cuenta || '').trim() || undefined,
           correo_institucional: String(nuevo.correo_institucional || '').trim() || undefined,
@@ -181,10 +213,15 @@ export default function PanelAdministracion() {
         },
         token
       )
+      if (creado.contrasena_temporal) {
+        setMensajeInfo(
+          `Docente creado. Contraseña temporal (se muestra solo ahora): ${creado.contrasena_temporal}. Compártela por un canal seguro y pídele que la cambie.`
+        )
+      }
       await cargarDocentes()
       await cargarUsuarios()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -199,7 +236,7 @@ export default function PanelAdministracion() {
       await cargarDocentes()
       await cargarUsuarios()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -219,7 +256,7 @@ export default function PanelAdministracion() {
       )
       await cargarMaterias()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -231,7 +268,7 @@ export default function PanelAdministracion() {
       await eliminarMateriaAPI(idObjetivo, token)
       await cargarMaterias()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -251,7 +288,7 @@ export default function PanelAdministracion() {
       )
       await cargarPreguntas()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -262,7 +299,7 @@ export default function PanelAdministracion() {
       await eliminarPreguntaAPI(pregunta.id_pregunta, token)
       await cargarPreguntas()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -281,7 +318,7 @@ export default function PanelAdministracion() {
       )
       await cargarPeriodos()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -292,7 +329,7 @@ export default function PanelAdministracion() {
       await toggleCicloAPI(idCiclo, true, token)
       await cargarPeriodos()
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
     }
   }
 
@@ -327,7 +364,7 @@ export default function PanelAdministracion() {
       await cargarDocentes()
       return true
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
       return false
     }
   }
@@ -351,14 +388,14 @@ export default function PanelAdministracion() {
       await cargarPeriodos()
       return true
     } catch (err) {
-      setErrorApi((err as Error).message)
+      manejarErrorRef.current(err)
       return false
     }
   }
 
   const botonEditar = (onClick: () => void) => (
     <button
-      className="px-2.5 py-1 rounded-lg border border-[#e2e6ef] text-xs font-semibold text-[#5d6678] hover:bg-[#f4f6fb] cursor-pointer"
+      className="px-2.5 py-1 rounded-lg border border-[#e2e6ef] dark:border-slate-700 text-xs font-semibold text-[#5d6678] dark:text-slate-300 hover:bg-[#f4f6fb] dark:hover:bg-slate-800 cursor-pointer"
       onClick={onClick}
     >
       Editar
@@ -380,13 +417,13 @@ export default function PanelAdministracion() {
       }}
     >
       {errorApi && (
-        <div className="mb-4 rounded-xl bg-[#fee2e2] border border-[#fecaca] px-4 py-3 text-xs font-semibold text-[#dc2626]">
+        <div className="mb-4 rounded-xl bg-[#fee2e2] dark:bg-red-950/50 border border-[#fecaca] dark:border-red-800/60 px-4 py-3 text-xs font-semibold text-[#dc2626] dark:text-red-300">
           {errorApi}
         </div>
       )}
 
       {mensajeInfo && (
-        <div className="mb-4 rounded-xl bg-[#e3f4f2] border border-[#99f6e4] px-4 py-3 text-xs font-semibold text-[#0f766e]">
+        <div className="mb-4 rounded-xl bg-[#e3f4f2] dark:bg-teal-950/50 border border-[#99f6e4] dark:border-teal-800/60 px-4 py-3 text-xs font-semibold text-[#0f766e] dark:text-teal-300">
           {mensajeInfo}
         </div>
       )}
@@ -402,7 +439,7 @@ export default function PanelAdministracion() {
               nombre: 'Perfil / Rol',
               opciones: ['Docente', 'Coordinador', 'Administrador', 'Alumno'],
               mostrar: (v) => (
-                <span className="px-2.5 py-0.5 rounded-full bg-[#e3f4f2] text-[#0f766e] text-xs font-semibold">
+                <span className="px-2.5 py-0.5 rounded-full bg-[#e3f4f2] dark:bg-teal-500/15 text-[#0f766e] dark:text-teal-300 text-xs font-semibold">
                   {String(v || 'Usuario')}
                 </span>
               ),
@@ -420,7 +457,7 @@ export default function PanelAdministracion() {
               mostrar: (v) => (
                 <span
                   className={`font-semibold text-xs ${
-                    v ? 'text-[#15803d]' : 'text-[#dc2626]'
+                    v ? 'text-[#15803d] dark:text-emerald-400' : 'text-[#dc2626] dark:text-red-400'
                   }`}
                 >
                   {v ? 'Activo' : 'Inactivo'}
@@ -480,10 +517,10 @@ export default function PanelAdministracion() {
                     ? 'Violación de seguridad: No se puede desactivar la cuenta del administrador principal del sistema.'
                     : undefined
                 }
-                className={`px-2.5 py-1 rounded-lg border border-[#e2e6ef] text-xs font-semibold text-[#5d6678] ${
+                className={`px-2.5 py-1 rounded-lg border border-[#e2e6ef] dark:border-slate-700 text-xs font-semibold text-[#5d6678] dark:text-slate-300 ${
                   esAdminPrincipal
                     ? 'opacity-50 cursor-not-allowed'
-                    : 'hover:bg-[#f4f6fb] cursor-pointer'
+                    : 'hover:bg-[#f4f6fb] dark:hover:bg-slate-800 cursor-pointer'
                 }`}
                 onClick={() => handleToggleUsuario(f)}
               >
@@ -512,7 +549,7 @@ export default function PanelAdministracion() {
               mostrar: (v) => (
                 <span
                   className={`font-semibold text-xs ${
-                    v ? 'text-[#15803d]' : 'text-[#dc2626]'
+                    v ? 'text-[#15803d] dark:text-emerald-400' : 'text-[#dc2626] dark:text-red-400'
                   }`}
                 >
                   {v ? 'Activo' : 'Inactivo'}
@@ -522,6 +559,18 @@ export default function PanelAdministracion() {
           ]}
           filas={listaDocentes}
           clave="id_docente"
+          placeholderBusqueda="Buscar docente, depto. o cuenta..."
+          camposBusqueda={[
+            'nombre_completo',
+            'nombre',
+            'apellido',
+            'departamento',
+            'numero_cuenta',
+            'correo_institucional',
+          ]}
+          limiteColapsado={10}
+          mostrarTodos={mostrarTodosDocentes}
+          onToggleMostrarTodos={() => setMostrarTodosDocentes((prev) => !prev)}
           onAgregar={handleAgregarDocente}
           onEliminar={handleEliminarDocente}
         />
@@ -586,11 +635,11 @@ export default function PanelAdministracion() {
               soloLectura: true,
               mostrar: (v) =>
                 v ? (
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#e7f6ec] text-[#15803d] text-xs font-semibold">
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#e7f6ec] dark:bg-emerald-500/15 text-[#15803d] dark:text-emerald-300 text-xs font-semibold">
                     Activo
                   </span>
                 ) : (
-                  <span className="text-[#5d6678] text-xs">Cerrado</span>
+                  <span className="text-[#5d6678] dark:text-slate-400 text-xs">Cerrado</span>
                 ),
             },
           ]}
@@ -630,7 +679,7 @@ export default function PanelAdministracion() {
               })}
               {!f.activo && (
                 <button
-                  className="px-2.5 py-1 rounded-lg border border-[#e2e6ef] text-xs font-semibold text-[#0f766e] hover:bg-[#e3f4f2] cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg border border-[#e2e6ef] dark:border-slate-700 text-xs font-semibold text-[#0f766e] dark:text-teal-400 hover:bg-[#e3f4f2] dark:hover:bg-teal-950/60 cursor-pointer"
                   onClick={() => handleHabilitarPeriodo(f.id_ciclo)}
                 >
                   Habilitar
@@ -652,6 +701,9 @@ export default function PanelAdministracion() {
           <ResultadosInstalaciones area="administracion" />
         </>
       )}
+
+      {/* Bitácora de auditoría: solo lectura e inmutable (HU21) */}
+      {activa === 'bitacora' && <BitacoraAuditoria />}
     </Layout>
   )
 }
@@ -677,6 +729,15 @@ interface CatalogoProps<T> {
   nota?: string
   /** Contenido que se muestra justo arriba de la tabla (p. ej. el formulario de edición) */
   encabezado?: ReactNode
+  /** Texto placeholder personalizado del buscador */
+  placeholderBusqueda?: string
+  /** Campos específicos a evaluar en el buscador (insensible a mayúsculas y acentos) */
+  camposBusqueda?: (keyof T & string)[]
+  /** Si se define, colapsa el listado inicialmente a N registros tras filtrar */
+  limiteColapsado?: number
+  /** Estado controlado para expandir/colapsar el listado */
+  mostrarTodos?: boolean
+  onToggleMostrarTodos?: () => void
 }
 
 function Catalogo<T extends Record<string, any>>({
@@ -689,6 +750,11 @@ function Catalogo<T extends Record<string, any>>({
   extra,
   nota,
   encabezado,
+  placeholderBusqueda = 'Buscar registros...',
+  camposBusqueda,
+  limiteColapsado,
+  mostrarTodos = false,
+  onToggleMostrarTodos,
 }: CatalogoProps<T>) {
   const editables = columnas.filter((c) => !c.soloLectura)
   const columnasTabla = columnas.filter((c) => !c.ocultarEnTabla)
@@ -701,9 +767,23 @@ function Catalogo<T extends Record<string, any>>({
   const [busqueda, setBusqueda] = useState('')
   const [error, setError] = useState('')
 
-  const visibles = filas.filter((f) =>
-    JSON.stringify(f).toLowerCase().includes(busqueda.toLowerCase())
-  )
+  const terminoBusqueda = normalizarTexto(busqueda)
+
+  const filtrados = filas.filter((f) => {
+    if (!terminoBusqueda) return true
+    if (camposBusqueda && camposBusqueda.length > 0) {
+      return camposBusqueda.some((campo) =>
+        normalizarTexto(String(f[campo] ?? '')).includes(terminoBusqueda)
+      )
+    }
+    return normalizarTexto(JSON.stringify(f)).includes(terminoBusqueda)
+  })
+
+  const colapsable = Boolean(limiteColapsado && limiteColapsado > 0 && onToggleMostrarTodos)
+  const visibles =
+    colapsable && !mostrarTodos && limiteColapsado
+      ? filtrados.slice(0, limiteColapsado)
+      : filtrados
 
   const guardar = (e: FormEvent) => {
     e.preventDefault()
@@ -726,41 +806,76 @@ function Catalogo<T extends Record<string, any>>({
   }
 
   return (
-    <div className="bg-white border border-[#e2e6ef] rounded-2xl p-6 shadow-xs mb-8">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-4">
-        <h2 className="text-lg font-bold text-[#1c2333]">{titulo}</h2>
-        <div className="flex gap-2 w-full sm:w-auto">
-          <input
-            type="text"
-            placeholder="Buscar registros..."
-            value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
-            className="px-3.5 py-2 rounded-xl border border-[#e2e6ef] bg-white text-xs w-full sm:w-56 focus:border-[#0f766e]"
-          />
+    <div className="bg-white dark:bg-slate-900 border border-[#e2e6ef] dark:border-slate-800 rounded-2xl p-6 shadow-xs mb-8">
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-4">
+        <div>
+          <h2 className="text-lg font-bold text-[#1c2333] dark:text-slate-100">{titulo}</h2>
+          {colapsable && filtrados.length > 0 && (
+            <p className="text-xs text-[#5d6678] dark:text-slate-400 mt-0.5">
+              Mostrando <strong className="text-[#1c2333] dark:text-slate-200">{visibles.length}</strong> de{' '}
+              <strong className="text-[#1c2333] dark:text-slate-200">{filtrados.length}</strong> registros
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          <div className="relative w-full sm:w-64">
+            <input
+              type="text"
+              aria-label={placeholderBusqueda}
+              placeholder={placeholderBusqueda}
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              className={`w-full px-3.5 py-2 ${
+                busqueda ? 'pr-8' : ''
+              } rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#1c2333] dark:text-slate-100 placeholder:text-[#5d6678]/70 dark:placeholder:text-slate-500 focus:border-[#0f766e] dark:focus:border-teal-500 focus:outline-none`}
+            />
+            {busqueda && (
+              <button
+                type="button"
+                onClick={() => setBusqueda('')}
+                aria-label="Limpiar búsqueda"
+                title="Limpiar búsqueda"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center rounded-full text-[#5d6678] dark:text-slate-400 hover:text-[#1c2333] dark:hover:text-slate-100 hover:bg-[#f4f6fb] dark:hover:bg-slate-700 text-xs font-bold cursor-pointer"
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {colapsable && limiteColapsado && filtrados.length > limiteColapsado && (
+            <button
+              type="button"
+              onClick={onToggleMostrarTodos}
+              className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-[#0f766e]/30 dark:border-teal-500/40 bg-[#e3f4f2] dark:bg-teal-500/15 hover:bg-[#0f766e] dark:hover:bg-teal-600 text-[#0f766e] dark:text-teal-300 hover:text-white dark:hover:text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {mostrarTodos
+                ? `Mostrar menos (${limiteColapsado})`
+                : `Ver todos (${filtrados.length})`}
+            </button>
+          )}
           <button
             onClick={() => {
               if (!abierto) setNuevo(vacio)
               setAbierto(!abierto)
               setError('')
             }}
-            className="px-4 py-2 rounded-xl bg-[#0f766e] hover:bg-[#0c5c56] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#0f766e] hover:bg-[#0c5c56] dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap cursor-pointer"
           >
             {abierto ? 'Cancelar' : '+ Agregar'}
           </button>
         </div>
       </div>
 
-      {nota && <p className="text-xs text-[#5d6678] mb-4">{nota}</p>}
+      {nota && <p className="text-xs text-[#5d6678] dark:text-slate-400 mb-4">{nota}</p>}
 
       {abierto && (
         <form
           onSubmit={guardar}
-          className="p-4 rounded-xl border border-[#e2e6ef] bg-[#f4f6fb] mb-6"
+          className="p-4 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-[#f4f6fb] dark:bg-slate-800/70 mb-6"
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {editables.map((c) => (
               <div key={c.id} className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold text-[#1c2333]">
+                <label className="text-[11px] font-semibold text-[#1c2333] dark:text-slate-200">
                   {c.nombre}
                 </label>
                 {c.opciones ? (
@@ -769,7 +884,7 @@ function Catalogo<T extends Record<string, any>>({
                     onChange={(e) =>
                       setNuevo({ ...nuevo, [c.id]: e.target.value })
                     }
-                    className="px-3 py-2 rounded-xl border border-[#e2e6ef] bg-white text-xs"
+                    className="px-3 py-2 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#1c2333] dark:text-slate-100 focus:border-[#0f766e] dark:focus:border-teal-500"
                   >
                     {c.opciones.map((o) => (
                       <option key={o} value={o}>
@@ -784,19 +899,19 @@ function Catalogo<T extends Record<string, any>>({
                     onChange={(e) =>
                       setNuevo({ ...nuevo, [c.id]: e.target.value })
                     }
-                    className="px-3 py-2 rounded-xl border border-[#e2e6ef] bg-white text-xs"
+                    className="px-3 py-2 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#0f766e] dark:focus:border-teal-500"
                   />
                 )}
               </div>
             ))}
           </div>
 
-          {error && <p className="text-xs text-[#dc2626] font-semibold mt-3">{error}</p>}
+          {error && <p className="text-xs text-[#dc2626] dark:text-red-400 font-semibold mt-3">{error}</p>}
 
           <div className="mt-4 flex justify-end">
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-[#0f766e] hover:bg-[#0c5c56] text-white text-xs font-semibold shadow-xs cursor-pointer"
+              className="px-5 py-2 rounded-xl bg-[#0f766e] hover:bg-[#0c5c56] dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-semibold shadow-xs cursor-pointer"
             >
               Guardar Registro
             </button>
@@ -809,7 +924,7 @@ function Catalogo<T extends Record<string, any>>({
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
-            <tr className="border-b border-[#e2e6ef] text-[#5d6678] uppercase tracking-wider">
+            <tr className="border-b border-[#e2e6ef] dark:border-slate-800 text-[#5d6678] dark:text-slate-400 uppercase tracking-wider">
               {columnasTabla.map((c) => (
                 <th key={c.id} className="py-3 px-3 font-semibold">
                   {c.nombre}
@@ -818,11 +933,11 @@ function Catalogo<T extends Record<string, any>>({
               <th className="py-3 px-3 text-right font-semibold">Acciones</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#e2e6ef]">
+          <tbody className="divide-y divide-[#e2e6ef] dark:divide-slate-800">
             {visibles.map((f) => (
-              <tr key={String(f[clave])} className="hover:bg-[#f4f6fb]/50 transition-colors">
+              <tr key={String(f[clave])} className="hover:bg-[#f4f6fb]/50 dark:hover:bg-slate-800/60 transition-colors">
                 {columnasTabla.map((c) => (
-                  <td key={c.id} className="py-3 px-3 text-[#1c2333]">
+                  <td key={c.id} className="py-3 px-3 text-[#1c2333] dark:text-slate-200">
                     {c.mostrar ? c.mostrar(f[c.id]) : String(f[c.id] ?? '')}
                   </td>
                 ))}
@@ -834,7 +949,7 @@ function Catalogo<T extends Record<string, any>>({
                         window.confirm('¿Confirmas eliminar este registro?') &&
                         onEliminar(f)
                       }
-                      className="px-2.5 py-1 rounded-lg border border-[#fee2e2] text-xs font-semibold text-[#dc2626] hover:bg-[#fee2e2] cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg border border-[#fee2e2] dark:border-red-900/60 text-xs font-semibold text-[#dc2626] dark:text-red-400 hover:bg-[#fee2e2] dark:hover:bg-red-950/60 cursor-pointer"
                     >
                       Eliminar
                     </button>
@@ -846,7 +961,7 @@ function Catalogo<T extends Record<string, any>>({
               <tr>
                 <td
                   colSpan={columnasTabla.length + 1}
-                  className="py-8 text-center text-[#5d6678]"
+                  className="py-8 text-center text-[#5d6678] dark:text-slate-400"
                 >
                   No se encontraron registros.
                 </td>
@@ -905,12 +1020,12 @@ function FormularioEdicion({
   }
 
   return (
-    <form onSubmit={enviar} className="p-4 rounded-xl border border-[#e2e6ef] bg-[#f4f6fb] mb-6">
-      <h3 className="text-sm font-bold text-[#1c2333] mb-3">{titulo}</h3>
+    <form onSubmit={enviar} className="p-4 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-[#f4f6fb] dark:bg-slate-800/70 mb-6">
+      <h3 className="text-sm font-bold text-[#1c2333] dark:text-slate-100 mb-3">{titulo}</h3>
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
         {campos.map((c) => (
           <div key={c.id} className="flex flex-col gap-1">
-            <label htmlFor={`editar-${c.id}`} className="text-[11px] font-semibold text-[#1c2333]">
+            <label htmlFor={`editar-${c.id}`} className="text-[11px] font-semibold text-[#1c2333] dark:text-slate-200">
               {c.etiqueta}
             </label>
             <input
@@ -920,29 +1035,29 @@ function FormularioEdicion({
               disabled={c.bloqueado}
               autoComplete={c.tipo === 'password' ? 'new-password' : undefined}
               onChange={(e) => setValores({ ...valores, [c.id]: e.target.value })}
-              className={`px-3 py-2 rounded-xl border border-[#e2e6ef] bg-white text-xs ${
+              className={`px-3 py-2 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#1c2333] dark:text-slate-100 focus:border-[#0f766e] dark:focus:border-teal-500 ${
                 c.bloqueado ? 'opacity-60 cursor-not-allowed' : ''
               }`}
             />
-            {c.ayuda && <p className="text-[11px] text-[#5d6678]">{c.ayuda}</p>}
+            {c.ayuda && <p className="text-[11px] text-[#5d6678] dark:text-slate-400">{c.ayuda}</p>}
           </div>
         ))}
       </div>
 
-      {error && <p className="text-xs text-[#dc2626] font-semibold mt-3">{error}</p>}
+      {error && <p className="text-xs text-[#dc2626] dark:text-red-400 font-semibold mt-3">{error}</p>}
 
       <div className="mt-4 flex justify-end gap-2">
         <button
           type="button"
           onClick={onCancelar}
-          className="px-5 py-2 rounded-xl border border-[#e2e6ef] bg-white text-[#5d6678] text-xs font-semibold hover:bg-[#f4f6fb] cursor-pointer"
+          className="px-5 py-2 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#5d6678] dark:text-slate-300 text-xs font-semibold hover:bg-[#f4f6fb] dark:hover:bg-slate-800 cursor-pointer"
         >
           Cancelar
         </button>
         <button
           type="submit"
           disabled={guardando}
-          className="px-5 py-2 rounded-xl bg-[#0f766e] hover:bg-[#0c5c56] text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+          className="px-5 py-2 rounded-xl bg-[#0f766e] hover:bg-[#0c5c56] dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {guardando ? 'Guardando...' : 'Guardar cambios'}
         </button>

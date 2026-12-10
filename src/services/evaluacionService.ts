@@ -167,7 +167,9 @@ export interface RespuestaLogin {
     rol: 'alumno' | 'docente' | 'coordinacion' | 'administracion'
     id: number
     matricula: string
+    numero_cuenta?: string
     nombre: string
+    correo?: string
     docenteId?: string
   }
 }
