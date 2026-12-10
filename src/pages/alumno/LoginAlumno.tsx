@@ -3,6 +3,7 @@ import { useNavigate, Link } from '../../router'
 import { useAuth } from '../../context/AuthContext'
 import { iniciarSesionAPI } from '../../services/evaluacionService'
 import BotonTema from '../../components/BotonTema'
+import CampoContrasena from '../../components/CampoContrasena'
 
 export default function LoginAlumno() {
   const [matricula, setMatricula] = useState('')
@@ -78,14 +79,13 @@ export default function LoginAlumno() {
           <label htmlFor="pass" className="text-xs font-semibold text-[#1c2333] dark:text-slate-200">
             Contraseña
           </label>
-          <input
+          <CampoContrasena
             id="pass"
-            type="password"
             value={contraseña}
-            onChange={(e) => setContraseña(e.target.value)}
+            onChange={setContraseña}
             placeholder="••••••••"
             autoComplete="current-password"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm focus:border-[#2557d6] dark:focus:border-blue-500 focus:ring-2 focus:ring-[#2557d6]/20 dark:focus:ring-blue-500/25 transition-all"
+            tono="alumno"
           />
         </div>
 
