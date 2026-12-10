@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react'
-import { Navigate } from '../router'
+import { Navigate, obtenerRutaInicioRol } from '../router'
 import { useAuth, type RolUsuario } from '../context/AuthContext'
 
 export interface RutaProtegidaProps {
@@ -7,11 +7,14 @@ export interface RutaProtegidaProps {
   children: ReactNode
 }
 
-// Si no hay sesión con el rol correcto, regresa al login correspondiente
+// Si no hay sesión válida regresa al login correspondiente; si el rol difiere, redirige a su panel
 export default function RutaProtegida({ rol, children }: RutaProtegidaProps) {
-  const { usuario } = useAuth()
-  if (!usuario || usuario.rol !== rol) {
+  const { estaAutenticado, usuario } = useAuth()
+  if (!estaAutenticado || !usuario) {
     return <Navigate to={rol === 'alumno' ? '/alumno' : `/personal/${rol}/login`} replace />
+  }
+  if (usuario.rol !== rol) {
+    return <Navigate to={obtenerRutaInicioRol(usuario.rol)} replace />
   }
   return <>{children}</>
 }

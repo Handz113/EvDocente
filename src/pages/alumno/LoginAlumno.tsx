@@ -3,6 +3,7 @@ import { useNavigate, Link } from '../../router'
 import { useAuth } from '../../context/AuthContext'
 import { iniciarSesionAPI } from '../../services/evaluacionService'
 import BotonTema from '../../components/BotonTema'
+import CampoContrasena from '../../components/CampoContrasena'
 
 export default function LoginAlumno() {
   const [matricula, setMatricula] = useState('')
@@ -15,7 +16,7 @@ export default function LoginAlumno() {
   const entrar = async (e: FormEvent) => {
     e.preventDefault()
     if (!matricula.trim() || !contraseña.trim()) {
-      setError('Por favor, ingresa tu matrícula y contraseña.')
+      setError('Por favor, ingresa tu número de cuenta o correo institucional y tu contraseña.')
       return
     }
 
@@ -25,7 +26,7 @@ export default function LoginAlumno() {
       // POST /api/auth/login — el backend valida contra la BD y devuelve el JWT
       const { token, usuario } = await iniciarSesionAPI(matricula.trim(), contraseña, 'alumno')
       iniciarSesion({ ...usuario, token })
-      navigate('/alumno/inicio')
+      navigate('/alumno/inicio', { replace: true })
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -60,14 +61,15 @@ export default function LoginAlumno() {
 
         <div className="flex flex-col gap-1.5 mb-4">
           <label htmlFor="matricula" className="text-xs font-semibold text-[#1c2333] dark:text-slate-200">
-            Matrícula
+            Número de cuenta o correo institucional
           </label>
           <input
             id="matricula"
             type="text"
             value={matricula}
             onChange={(e) => setMatricula(e.target.value)}
-            placeholder="Ej. ALU001 o tu correo institucional"
+            placeholder="Ej. ALU001 o correo@escuela.edu"
+            autoComplete="username"
             className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm focus:border-[#2557d6] dark:focus:border-blue-500 focus:ring-2 focus:ring-[#2557d6]/20 dark:focus:ring-blue-500/25 transition-all"
             autoFocus
           />
@@ -77,13 +79,13 @@ export default function LoginAlumno() {
           <label htmlFor="pass" className="text-xs font-semibold text-[#1c2333] dark:text-slate-200">
             Contraseña
           </label>
-          <input
+          <CampoContrasena
             id="pass"
-            type="password"
             value={contraseña}
-            onChange={(e) => setContraseña(e.target.value)}
+            onChange={setContraseña}
             placeholder="••••••••"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm focus:border-[#2557d6] dark:focus:border-blue-500 focus:ring-2 focus:ring-[#2557d6]/20 dark:focus:ring-blue-500/25 transition-all"
+            autoComplete="current-password"
+            tono="alumno"
           />
         </div>
 

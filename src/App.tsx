@@ -1,6 +1,7 @@
 import { Routes, Route, Navigate } from './router'
 import { ThemeProvider } from './context/ThemeContext'
 import RutaProtegida from './components/RutaProtegida'
+import RutaSoloInvitados from './components/RutaSoloInvitados'
 
 // Vista inicial
 import Bienvenida from './pages/Bienvenida'
@@ -27,14 +28,36 @@ export default function App() {
   return (
     <ThemeProvider>
       <Routes>
-      <Route path="/" element={<Bienvenida />} />
+      <Route
+        path="/"
+        element={
+          <RutaSoloInvitados>
+            <Bienvenida />
+          </RutaSoloInvitados>
+        }
+      />
 
       {/* ---------- RECUPERACIÓN DE CONTRASEÑA (PÚBLICAS) ---------- */}
       <Route path="/recuperar-password" element={<RecuperarPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 
       {/* ---------- ALUMNOS ---------- */}
-      <Route path="/alumno" element={<LoginAlumno />} />
+      <Route
+        path="/alumno"
+        element={
+          <RutaSoloInvitados>
+            <LoginAlumno />
+          </RutaSoloInvitados>
+        }
+      />
+      <Route
+        path="/alumno/login"
+        element={
+          <RutaSoloInvitados>
+            <Navigate to="/alumno" replace />
+          </RutaSoloInvitados>
+        }
+      />
       <Route
         path="/alumno/inicio"
         element={
@@ -69,8 +92,22 @@ export default function App() {
       />
 
       {/* ---------- PERSONAL ---------- */}
-      <Route path="/personal" element={<LoginPersonal />} />
-      <Route path="/personal/:area/login" element={<LoginArea />} />
+      <Route
+        path="/personal"
+        element={
+          <RutaSoloInvitados>
+            <LoginPersonal />
+          </RutaSoloInvitados>
+        }
+      />
+      <Route
+        path="/personal/:area/login"
+        element={
+          <RutaSoloInvitados>
+            <LoginArea />
+          </RutaSoloInvitados>
+        }
+      />
       <Route
         path="/personal/docente"
         element={

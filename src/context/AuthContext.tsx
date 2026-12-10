@@ -6,13 +6,23 @@ export interface UsuarioAutenticado {
   rol: RolUsuario
   id?: number | string
   matricula?: string
+  numero_cuenta?: string
   nombre: string
+  correo?: string
   docenteId?: string
   token?: string
 }
 
+export const ROLES_VALIDOS: readonly RolUsuario[] = ['alumno', 'docente', 'coordinacion', 'administracion']
+
+export function esRolValido(valor: unknown): valor is RolUsuario {
+  return typeof valor === 'string' && ROLES_VALIDOS.includes(valor as RolUsuario)
+}
+
 interface AuthContextType {
   usuario: UsuarioAutenticado | null
+  token: string | null
+  estaAutenticado: boolean
   iniciarSesion: (datos: UsuarioAutenticado) => void
   cerrarSesion: () => void
 }
@@ -22,17 +32,50 @@ const AuthContext = createContext<AuthContextType | null>(null)
 const CLAVE_SESION = 'ev_usuario'
 
 /** Lee la sesión guardada; null si no hay o si el JSON está dañado. */
-function leerSesionGuardada(): UsuarioAutenticado | null {
+function leerSesionGuardada(raw?: string | null): UsuarioAutenticado | null {
   try {
-    const stored = localStorage.getItem(CLAVE_SESION)
-    return stored ? JSON.parse(stored) : null
+    const contenido = raw === undefined ? localStorage.getItem(CLAVE_SESION) : raw
+    if (!contenido) return null
+    const parsed = JSON.parse(contenido) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null
+    }
+    const candidato = parsed as Partial<UsuarioAutenticado>
+    if (
+      !esRolValido(candidato.rol) ||
+      typeof candidato.token !== 'string' ||
+      candidato.token.trim().length === 0
+    ) {
+      return null
+    }
+    return candidato as UsuarioAutenticado
   } catch {
     return null
   }
 }
 
+function sesionesIguales(a: UsuarioAutenticado | null, b: UsuarioAutenticado | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.rol === b.rol &&
+    a.id === b.id &&
+    a.matricula === b.matricula &&
+    a.numero_cuenta === b.numero_cuenta &&
+    a.nombre === b.nombre &&
+    a.correo === b.correo &&
+    a.docenteId === b.docenteId &&
+    a.token === b.token
+  )
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [usuario, setUsuario] = useState<UsuarioAutenticado | null>(leerSesionGuardada)
+  const [usuario, setUsuario] = useState<UsuarioAutenticado | null>(() => leerSesionGuardada())
+
+  const token = usuario?.token ?? null
+  const estaAutenticado = Boolean(
+    usuario && typeof token === 'string' && token.trim().length > 0 && esRolValido(usuario.rol),
+  )
 
   // SEG-16: sincroniza la sesión entre pestañas. El evento 'storage' solo se dispara en las
   // OTRAS pestañas del mismo sitio cuando una cambia localStorage. Si una pestaña cierra sesión
@@ -41,13 +84,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // mostrando datos de la anterior. No se vuelve a llamar a /api/auth/logout: ya lo hizo la
   // pestaña que cerró sesión.
   useEffect(() => {
+    const sincronizarDesdeStorage = (raw?: string | null) => {
+      const siguiente = leerSesionGuardada(raw)
+      setUsuario((prev) => (sesionesIguales(prev, siguiente) ? prev : siguiente))
+    }
+
     const alCambiarStorage = (e: StorageEvent) => {
       // e.key === null significa localStorage.clear()
       if (e.key !== CLAVE_SESION && e.key !== null) return
-      setUsuario(leerSesionGuardada())
+      if (e.key === null || e.newValue === null) {
+        setUsuario((prev) => (prev === null ? prev : null))
+        return
+      }
+      sincronizarDesdeStorage(e.newValue)
     }
+
+    const alRecuperarFoco = () => {
+      sincronizarDesdeStorage()
+    }
+
+    const alCambiarVisibilidad = () => {
+      if (document.visibilityState !== 'hidden') {
+        sincronizarDesdeStorage()
+      }
+    }
+
     window.addEventListener('storage', alCambiarStorage)
-    return () => window.removeEventListener('storage', alCambiarStorage)
+    window.addEventListener('focus', alRecuperarFoco)
+    document.addEventListener('visibilitychange', alCambiarVisibilidad)
+
+    return () => {
+      window.removeEventListener('storage', alCambiarStorage)
+      window.removeEventListener('focus', alRecuperarFoco)
+      document.removeEventListener('visibilitychange', alCambiarVisibilidad)
+    }
   }, [])
 
   const iniciarSesion = (datos: UsuarioAutenticado) => {
@@ -79,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ usuario, iniciarSesion, cerrarSesion }}>
+    <AuthContext.Provider value={{ usuario, token, estaAutenticado, iniciarSesion, cerrarSesion }}>
       {children}
     </AuthContext.Provider>
   )

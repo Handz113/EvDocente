@@ -71,19 +71,37 @@ export function obtenerDominiosBloqueados(): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Indica si se permite explícitamente usar smtp.ethereal.email en producción
+ * (solo para demostraciones temporales; requiere SMTP_ALLOW_ETHEREAL=true).
+ */
+export function permiteEtherealEnProduccion(): boolean {
+  return process.env.SMTP_ALLOW_ETHEREAL === 'true';
+}
+
 function esHostEthereal(host: string): boolean {
   return host.trim().toLowerCase() === ETHEREAL_HOST;
 }
 
-function contieneHostLocalOPrueba(valor: string): boolean {
+function contieneHostLocal(valor: string): boolean {
   const normalizado = valor.trim().toLowerCase();
   return (
     normalizado.includes('localhost') ||
     normalizado.includes('127.0.0.1') ||
-    normalizado.includes('[::1]') ||
+    normalizado.includes('[::1]')
+  );
+}
+
+function contieneHostEthereal(valor: string): boolean {
+  const normalizado = valor.trim().toLowerCase();
+  return (
     normalizado.includes(ETHEREAL_HOST) ||
     normalizado.includes('ethereal.email')
   );
+}
+
+function contieneHostLocalOPrueba(valor: string): boolean {
+  return contieneHostLocal(valor) || contieneHostEthereal(valor);
 }
 
 function validarDestinatario(destinatario: string): string {
@@ -94,7 +112,7 @@ function validarDestinatario(destinatario: string): string {
   return limpio;
 }
 
-function validarDominioDestinatarioPermitido(destinatario: string, smtpHost: string): void {
+export function validarDominioDestinatarioPermitido(destinatario: string, smtpHost: string): void {
   if (esHostEthereal(smtpHost)) {
     return;
   }
@@ -125,7 +143,7 @@ function obtenerPuertoSmtp(): number {
   return parsed;
 }
 
-function validarConfiguracionSmtpReal(): {
+export function validarConfiguracionSmtpReal(): {
   host: string;
   port: number;
   secure: boolean;
@@ -144,6 +162,8 @@ function validarConfiguracionSmtpReal(): {
   const pass = process.env.SMTP_PASS ?? '';
   const fromEnv = (process.env.SMTP_FROM ?? '').trim();
   const frontendEnv = (process.env.FRONTEND_URL ?? '').trim();
+  const permitirEtherealEnProduccion = permiteEtherealEnProduccion();
+  const usandoEtherealPermitido = permitirEtherealEnProduccion && esHostEthereal(host);
 
   if (esProduccion) {
     if (!frontendEnv) {
@@ -156,19 +176,19 @@ function validarConfiguracionSmtpReal(): {
         'Configuración insegura en producción: FRONTEND_URL no puede apuntar a localhost ni a smtp.ethereal.email.'
       );
     }
+    if (!host || contieneHostLocal(host) || (contieneHostEthereal(host) && !usandoEtherealPermitido)) {
+      throw new Error(
+        'Configuración insegura en producción: SMTP_HOST es obligatorio y no puede apuntar a localhost ni a smtp.ethereal.email.'
+      );
+    }
     if (!fromEnv) {
       throw new Error(
         'Configuración insegura en producción: falta SMTP_FROM para enviar correos.'
       );
     }
-    if (contieneHostLocalOPrueba(fromEnv)) {
+    if (contieneHostLocal(fromEnv) || (contieneHostEthereal(fromEnv) && !usandoEtherealPermitido)) {
       throw new Error(
         'Configuración insegura en producción: SMTP_FROM no puede apuntar a localhost ni a ethereal.email.'
-      );
-    }
-    if (!host || contieneHostLocalOPrueba(host)) {
-      throw new Error(
-        'Configuración insegura en producción: SMTP_HOST es obligatorio y no puede apuntar a localhost ni a smtp.ethereal.email.'
       );
     }
   }
@@ -322,7 +342,9 @@ async function enviarMensajeSeguro(params: {
   });
 
   let previewUrl: string | undefined;
-  if (esHostEthereal(config.host) && process.env.NODE_ENV !== 'production') {
+  const permitirPreviewEthereal =
+    process.env.NODE_ENV !== 'production' || permiteEtherealEnProduccion();
+  if (esHostEthereal(config.host) && permitirPreviewEthereal) {
     const urlPrueba = nodemailer.getTestMessageUrl(info);
     if (urlPrueba) {
       previewUrl = urlPrueba;
