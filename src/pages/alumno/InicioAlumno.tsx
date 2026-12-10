@@ -5,7 +5,8 @@ import TalleresAlumno from '../../components/TalleresAlumno'
 import { useAuth } from '../../context/AuthContext'
 import {
   obtenerMateriasAlumnoAPI,
-  ErrorAPI,
+  esErrorNoAutenticado,
+  esPerfilAcademicoPendiente,
   type MateriaItem,
   type PeriodoItem,
 } from '../../services/evaluacionService'
@@ -15,30 +16,66 @@ export default function InicioAlumno() {
   const navigate = useNavigate()
   const [materias, setMaterias] = useState<MateriaItem[]>([])
   const [periodo, setPeriodo] = useState<PeriodoItem | null>(null)
+  const [perfilPendiente, setPerfilPendiente] = useState(false)
   const [cargando, setCargando] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    if (!usuario?.token) return
     // GET /api/alumno/materias — materias inscritas y si ya fueron evaluadas
-    obtenerMateriasAlumnoAPI(usuario?.token || '')
+    obtenerMateriasAlumnoAPI(usuario.token)
       .then((data) => {
         setMaterias(data.materias)
         setPeriodo(data.periodo)
+        setPerfilPendiente(false)
       })
       .catch((err) => {
-        if (err instanceof ErrorAPI && err.status === 401) {
+        if (esErrorNoAutenticado(err)) {
           cerrarSesion()
           navigate('/alumno', { replace: true })
           return
         }
-        setError(err.message)
+        if (esPerfilAcademicoPendiente(err)) {
+          setPerfilPendiente(true)
+          return
+        }
+        setError(err instanceof Error ? err.message : 'Error al cargar tus materias.')
       })
       .finally(() => setCargando(false))
   }, [usuario?.token])
 
+  if (cargando) {
+    return (
+      <Layout titulo="Alumno" tono="alumno">
+        <p className="text-sm text-[#5d6678] dark:text-slate-400">Cargando tus materias...</p>
+      </Layout>
+    )
+  }
+
+  if (perfilPendiente) {
+    return (
+      <Layout titulo="Alumno" tono="alumno">
+        <section className="max-w-xl mx-auto my-8 bg-white dark:bg-slate-900 border border-[#e2e6ef] dark:border-slate-800 rounded-2xl p-8 text-center shadow-xs">
+          <div
+            aria-hidden="true"
+            className="w-14 h-14 rounded-2xl bg-[#fff4e5] dark:bg-amber-500/15 text-[#d97706] dark:text-amber-300 border border-transparent dark:border-amber-500/30 flex items-center justify-center text-2xl mx-auto mb-4"
+          >
+            🎓
+          </div>
+          <h1 className="text-xl font-bold text-[#1c2333] dark:text-slate-100 mb-2">
+            Perfil académico pendiente de configuración
+          </h1>
+          <p className="text-sm text-[#5d6678] dark:text-slate-400 leading-relaxed">
+            Tu cuenta está activa, pero aún no tiene carrera ni semestre vinculados. Contacta al área de Administración para completar tu registro y habilitar tus evaluaciones.
+          </p>
+        </section>
+      </Layout>
+    )
+  }
+
   const hechas = materias.filter((m) => m.evaluada).length
   const total = materias.length
-  const pct = total ? Math.round((hechas / total) * 100) : 0
+  const pct = total > 0 ? Math.round((hechas / total) * 100) : 0
 
   return (
     <Layout titulo="Alumno" tono="alumno">
@@ -66,11 +103,10 @@ export default function InicioAlumno() {
         </div>
       </section>
 
-      {cargando && <p className="text-sm text-[#5d6678] dark:text-slate-400">Cargando tus materias...</p>}
       {error && (
         <p className="text-sm text-[#dc2626] dark:text-red-300 font-medium bg-[#fee2e2] dark:bg-red-950/50 border border-transparent dark:border-red-800/60 rounded-xl p-3 mb-4">{error}</p>
       )}
-      {!cargando && !error && materias.length === 0 && (
+      {!error && materias.length === 0 && (
         <p className="text-sm text-[#5d6678] dark:text-slate-400">No tienes materias inscritas en el periodo activo.</p>
       )}
 

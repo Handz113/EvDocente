@@ -8,7 +8,8 @@ import {
   obtenerMateriasAlumnoAPI,
   obtenerPreguntasDocenteAPI,
   enviarEvaluacionAPI,
-  ErrorAPI,
+  esErrorNoAutenticado,
+  esPerfilAcademicoPendiente,
   type MateriaItem,
   type PreguntaItem,
 } from '../../services/evaluacionService'
@@ -44,7 +45,11 @@ export default function Evaluacion() {
         setPreguntas(dataPreguntas.length > 0 ? dataPreguntas : PREGUNTAS_INSTITUCIONALES)
       })
       .catch((err) => {
-        if (err instanceof ErrorAPI && err.status === 401) return sesionVencida()
+        if (esErrorNoAutenticado(err)) return sesionVencida()
+        if (esPerfilAcademicoPendiente(err)) {
+          navigate('/alumno/inicio', { replace: true })
+          return
+        }
         setError(err.message)
       })
       .finally(() => setCargando(false))
@@ -107,7 +112,11 @@ export default function Evaluacion() {
       await enviarEvaluacionAPI(materia.crn, arregloCalificaciones, usuario?.token || '', comentario)
       navigate('/alumno/listo', { state: { materia: materia.nombre } })
     } catch (err) {
-      if (err instanceof ErrorAPI && err.status === 401) return sesionVencida()
+      if (esErrorNoAutenticado(err)) return sesionVencida()
+      if (esPerfilAcademicoPendiente(err)) {
+        navigate('/alumno/inicio', { replace: true })
+        return
+      }
       setError((err as Error).message)
     } finally {
       setEnviando(false)

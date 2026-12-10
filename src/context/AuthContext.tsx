@@ -4,7 +4,7 @@ export type RolUsuario = 'alumno' | 'docente' | 'coordinacion' | 'administracion
 
 export interface UsuarioAutenticado {
   rol: RolUsuario
-  id?: number | string
+  id?: number | string | null
   matricula?: string
   numero_cuenta?: string
   nombre: string
