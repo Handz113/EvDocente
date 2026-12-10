@@ -26,8 +26,9 @@ const AREA_A_ROL: Record<string, string> = {
  */
 export const login = async (req: Request, res: Response): Promise<void> => {
   const { usuario, contrasena, area } = req.body ?? {};
+  const cuentaIntentada = typeof usuario === 'string' ? usuario.trim() : String(usuario ?? '').trim();
 
-  if (!usuario || !contrasena || !area) {
+  if (!cuentaIntentada || !contrasena || !area) {
     res.status(400).json({ mensaje: 'Se requieren usuario, contraseña y área.' });
     return;
   }
@@ -46,7 +47,6 @@ export const login = async (req: Request, res: Response): Promise<void> => {
   }
 
   try {
-    const cuentaIntentada = String(usuario).trim();
     const { rows } = await pool.query(
       `SELECT u.id_usuario, u.numero_cuenta, u.contrasena, u.activo, u.token_version, r.nombre AS rol,
               a.id_alumno, d.id_docente, d.nombre AS docente_nombre, d.apellido AS docente_apellido
@@ -54,17 +54,25 @@ export const login = async (req: Request, res: Response): Promise<void> => {
        INNER JOIN Rol r ON r.id_rol = u.id_rol
        LEFT JOIN Alumno a ON a.id_usuario = u.id_usuario
        LEFT JOIN Docente d ON d.id_usuario = u.id_usuario
-       WHERE LOWER(u.numero_cuenta) = LOWER($1) OR LOWER(u.correo_institucional) = LOWER($1)
-       LIMIT 1`,
+       WHERE LOWER(TRIM(u.numero_cuenta)) = LOWER($1)
+          OR LOWER(TRIM(u.correo_institucional)) = LOWER($1)
+       LIMIT 2`,
       [cuentaIntentada]
     );
 
-    const user = rows[0];
+    const coincidenciaAmbigua = rows.length > 1;
+    const user = coincidenciaAmbigua ? undefined : rows[0];
     // Mismo mensaje para usuario inexistente o contraseña incorrecta (no revelar cuál falló).
     // SEG-14: si la cuenta no existe se compara contra un hash de relleno para que el
     // tiempo de respuesta sea el mismo y no se pueda saber qué cuentas existen.
     const valida = await bcrypt.compare(String(contrasena), user ? user.contrasena : HASH_DUMMY);
     if (!user || !valida) {
+      const detalle = coincidenciaAmbigua
+        ? `Intento fallido de inicio de sesión en área ${area}: identificador ambiguo.`
+        : user
+          ? `Intento fallido de inicio de sesión en área ${area} (credenciales incorrectas).`
+          : `Intento fallido de inicio de sesión en área ${area} para cuenta no registrada.`;
+
       await registrarAuditoria({
         idUsuario: user?.id_usuario ?? null,
         numeroCuenta: user?.numero_cuenta ?? cuentaIntentada,
@@ -72,9 +80,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         accion: 'LOGIN_FALLIDO',
         entidad: 'Sesion',
         idEntidad: user?.id_usuario ?? null,
-        detalle: user
-          ? `Intento fallido de inicio de sesión en área ${area} (credenciales incorrectas).`
-          : `Intento fallido de inicio de sesión en área ${area} para cuenta no registrada.`,
+        detalle,
         req,
       });
       res.status(401).json({ mensaje: 'Usuario o contraseña incorrectos.' });

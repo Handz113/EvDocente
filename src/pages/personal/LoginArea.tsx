@@ -30,7 +30,7 @@ export default function LoginArea() {
       // POST /api/auth/login — el backend verifica que la cuenta sea de esta área
       const { token, usuario } = await iniciarSesionAPI(usuarioTxt.trim(), contraseña, info.id)
       iniciarSesion({ ...usuario, token })
-      navigate(`/personal/${info.id}`)
+      navigate(`/personal/${info.id}`, { replace: true })
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -65,7 +65,8 @@ export default function LoginArea() {
             type="text"
             value={usuarioTxt}
             onChange={(e) => setUsuarioTxt(e.target.value)}
-            placeholder={`Ej. ${info.ejemplo}`}
+            placeholder={`Ej. ${info.ejemplo} o correo@escuela.edu`}
+            autoComplete="username"
             className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm focus:border-[#0f766e] dark:focus:border-teal-500 focus:ring-2 focus:ring-[#0f766e]/20 dark:focus:ring-teal-500/25 transition-all"
             autoFocus
           />
@@ -81,6 +82,7 @@ export default function LoginArea() {
             value={contraseña}
             onChange={(e) => setContraseña(e.target.value)}
             placeholder="••••••••"
+            autoComplete="current-password"
             className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e6ef] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#1c2333] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-sm focus:border-[#0f766e] dark:focus:border-teal-500 focus:ring-2 focus:ring-[#0f766e]/20 dark:focus:ring-teal-500/25 transition-all"
           />
         </div>

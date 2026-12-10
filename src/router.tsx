@@ -7,6 +7,25 @@ import {
   type MouseEvent,
 } from 'react'
 
+export function obtenerRutaInicioRol(rol?: string | null): string {
+  switch (rol) {
+    case 'alumno':
+    case 'Alumno':
+      return '/alumno/inicio'
+    case 'docente':
+    case 'Docente':
+      return '/personal/docente'
+    case 'coordinacion':
+    case 'Coordinador':
+      return '/personal/coordinacion'
+    case 'administracion':
+    case 'Administrador':
+      return '/personal/administracion'
+    default:
+      return '/'
+  }
+}
+
 export interface RouterContextType {
   pathname: string
   params: Record<string, string>
